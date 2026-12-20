@@ -1,0 +1,678 @@
+-- Pet Autocast Switch: in a dungeon, sets the pet skills you choose to cast by themselves or not (Growl off, for one).
+-- After you leave, it puts them back as they were. The game lets only the player switch them, with a click or a key;
+-- an addon can't do it on its own (Midnight's rules, which WoW Forever has). So a window comes up in the middle of the
+-- screen, and one click on its icon switches them all. A key can be bound to that icon too.
+-- UI.lua is the settings window, Minimap.lua the button on the minimap, Bindings.xml the key.
+local ADDON, ns = ...
+
+local NAME = "Pet Autocast Switch"
+local BUTTON = "PetAutocastSwitchButton" -- the window's icon; the key clicks it
+local BINDING = "CLICK " .. BUTTON .. ":LeftButton"
+BINDING_HEADER_PETAUTOCASTSWITCH = NAME
+_G["BINDING_NAME_" .. BINDING] = "Switch the pet's skills now"
+ns.NAME, ns.BINDING = NAME, BINDING
+
+local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
+local GREEN, RED = "|cff5ad75a", "|cffff5c5c"
+ns.GREEN, ns.RED = GREEN, RED
+
+-- raids: raids count too, not only dungeons. restore: back as before after you leave.
+local DEFAULTS = { enabled = true, raids = true, restore = true, sound = true, minimapHide = false, minimapAngle = 220 }
+-- skills: [skill name] = true (on in a dungeon) or false (off); a skill not there is left alone.
+-- saved: [skill name] = how it was before the addon switched it in a dungeon (true: on), until it is back so.
+-- icons: [skill name] = its icon, for the settings when the pet with it isn't out.
+local db, cdb = DEFAULTS, { skills = {}, saved = {}, icons = {} } -- the saved tables from ADDON_LOADED on
+
+local frame, button, header, hint
+local lines = {}         -- the window's rows: one font string per skill
+local list = {}          -- what the window offers now; its icon's macro does just this
+local lastSkills = {}    -- the pet's skills as last read (in a fight the game may hide them)
+local pending = false    -- a change waits for the end of the fight
+local preview = false    -- the settings' Preview: the window as in a dungeon, wherever you are
+local closedKey          -- the list closed with the X in a dungeon: not shown again until it changes or you come in
+local shownKey           -- the list the window showed last (a new one comes with the sound)
+local hinted = false     -- the "choose the skills" chat line: once a session
+local settleUntil = 0    -- GetTime until which the pet bar may still be wrong after a loading screen
+local refresh, queueRefresh
+
+------------------------------------------------------------------------------------------------ helpers
+
+local function say(msg)
+    print("|cffabd473" .. NAME .. ":|r " .. msg)
+end
+ns.Say = say
+
+-- A value the game hides from addons (a "secret") can't be compared or tested.
+local function plain(v)
+    return not (issecretvalue and issecretvalue(v))
+end
+
+local function passed(ok, ...)
+    if ok then return ... end
+    return nil
+end
+
+-- The function's results, or nothing when it is missing or fails.
+local function call(fn, ...)
+    if type(fn) ~= "function" then return nil end
+    return passed(pcall(fn, ...))
+end
+
+-- "party" or "raid" while you are in one that counts (a raid only with the setting on), and its name. nil elsewhere:
+-- outside, in a battleground or an arena.
+local function placeHere()
+    local inside, kind = call(IsInInstance)
+    if not (plain(inside) and plain(kind)) or not inside then return nil end
+    if kind ~= "party" and not (kind == "raid" and db.raids) then return nil end
+    local name = call(GetInstanceInfo)
+    return kind, (plain(name) and type(name) == "string") and name or nil
+end
+ns.PlaceHere = placeHere
+
+local function hasPet()
+    local yes = call(UnitExists, "pet")
+    if not plain(yes) or not yes then return false end
+    local dead = call(UnitIsDead, "pet")
+    return not (plain(dead) and dead)
+end
+
+function ns.PetName()
+    if not hasPet() then return nil end
+    local name = call(UnitName, "pet")
+    return (plain(name) and type(name) == "string") and name or "your pet"
+end
+
+-- The skills on the pet's bar that can cast by themselves, in the bar's order: { name, icon, on }. Empty with no pet
+-- out; nil while the game hides the bar's state (it can in a fight).
+local function petSkills()
+    if type(GetPetActionInfo) ~= "function" or not hasPet() then
+        lastSkills = {}
+        return lastSkills
+    end
+    local out, seen = {}, {}
+    for slot = 1, tonumber(NUM_PET_ACTION_SLOTS) or 10 do
+        -- name, texture, isToken, isActive, autoCastAllowed, autoCastEnabled
+        local ok, name, texture, isToken, _, allowed, enabled = pcall(GetPetActionInfo, slot)
+        if ok then
+            if not (plain(name) and plain(isToken) and plain(allowed) and plain(enabled)) then return nil end
+            -- Attack, Follow, Stay and the stances are tokens. A skill that can't cast by itself has no switch.
+            if type(name) == "string" and name ~= "" and not isToken and allowed and not seen[name] then
+                seen[name] = true
+                local icon = (plain(texture) and (type(texture) == "number" or type(texture) == "string")) and texture
+                    or nil
+                if icon then cdb.icons[name] = icon end
+                out[#out + 1] = { name = name, icon = icon, on = enabled and true or false }
+            end
+        end
+    end
+    lastSkills = out
+    return out
+end
+ns.PetSkills = petSkills
+
+-- What to switch now, in the bar's order: { name, icon, to (true: on), back (to how it was before the dungeon) }.
+-- nil while the game hides the pet bar's state.
+local function plan()
+    if not db.enabled then return {} end
+    local skills = petSkills()
+    if not skills then return nil end
+    local out = {}
+    local inside = preview or placeHere() ~= nil
+    for _, s in ipairs(skills) do
+        if inside then
+            local want = cdb.skills[s.name]
+            if want ~= nil and want ~= s.on then
+                out[#out + 1] = { name = s.name, icon = s.icon, to = want }
+            end
+        elseif db.restore and cdb.saved[s.name] ~= nil then
+            if cdb.saved[s.name] == s.on then
+                -- as it was before: nothing more to do. Not just after a loading screen, when the bar may be wrong.
+                if (call(GetTime) or 0) >= settleUntil then cdb.saved[s.name] = nil end
+            else
+                out[#out + 1] = { name = s.name, icon = s.icon, to = cdb.saved[s.name], back = true }
+            end
+        end
+    end
+    return out
+end
+ns.Plan = plan
+
+local function keyOf(l)
+    local parts = {}
+    for _, it in ipairs(l) do parts[#parts + 1] = it.name .. (it.to and "+" or "-") end
+    return table.concat(parts, ",")
+end
+
+-- "Growl off, Claw on"
+local function listText(l)
+    local parts = {}
+    for _, it in ipairs(l) do parts[#parts + 1] = it.name .. (it.to and " on" or " off") end
+    return table.concat(parts, ", ")
+end
+ns.ListText = listText
+
+-- The game's own secure commands: run from the icon's click (or its key), they work even in a fight. Each line sets
+-- one state, not a toggle, so running them twice does no harm.
+local function macroOf(l)
+    local out = {}
+    for _, it in ipairs(l) do
+        out[#out + 1] = (it.to and "/petautocaston " or "/petautocastoff ") .. it.name
+    end
+    return #out > 0 and table.concat(out, "\n") or nil
+end
+ns.MacroOf = macroOf
+
+-- The key bound to the icon, as the game shows it ("F8"), or nil.
+local function keyText()
+    local key = call(GetBindingKey, BINDING)
+    if not plain(key) or type(key) ~= "string" or key == "" then return nil end
+    local text = call(GetBindingText, key)
+    return type(text) == "string" and text ~= "" and text or key
+end
+ns.KeyText = keyText
+
+------------------------------------------------------------------------------------------------ the click
+
+local clickToken = 0
+
+-- A moment after a click: what the game switched, and what it didn't.
+local function confirm(asked)
+    local skills = petSkills()
+    if not skills or #skills == 0 then return end -- hidden in a fight, or the pet is gone: nothing to tell
+    local now = {}
+    for _, s in ipairs(skills) do now[s.name] = s.on end
+    local done, failed = {}, {}
+    for _, it in ipairs(asked) do
+        if now[it.name] == it.to then
+            done[#done + 1] = it
+        elseif now[it.name] ~= nil then
+            failed[#failed + 1] = it.name
+        end
+    end
+    if #done > 0 then say(listText(done) .. ".") end
+    if #failed > 0 then
+        say(("the game did not switch %s. Right-click it on the pet bar."):format(table.concat(failed, ", ")))
+    end
+end
+
+-- Before the icon's macro runs: how each skill is now, so it can be put back after the dungeon. Kept only once: a
+-- second click, or a second dungeon before you put them back, doesn't overwrite how they were outside.
+local function preClick(self)
+    if not db.restore then return end
+    for _, it in ipairs(self.list or {}) do
+        if not it.back and cdb.saved[it.name] == nil then cdb.saved[it.name] = not it.to end
+    end
+end
+
+local function postClick(self)
+    local asked = self.list
+    if not asked or #asked == 0 then return end
+    -- the mouse button (or key) going down and coming up both get here: one check for both
+    clickToken = clickToken + 1
+    local token = clickToken
+    C_Timer.After(0.3, queueRefresh)
+    C_Timer.After(1, function()
+        if token ~= clickToken then return end
+        confirm(asked)
+        refresh()
+    end)
+end
+
+------------------------------------------------------------------------------------------------ the window
+
+local WIDTH, TOP, LINE, ICON, BOTTOM = 330, 38, 20, 40, 30
+
+local function savePosition()
+    local point, _, relPoint, x, y = frame:GetPoint()
+    db.point = { point, relPoint, x, y }
+end
+
+local function placeFrame()
+    frame:ClearAllPoints()
+    local p = db.point
+    if type(p) == "table" and p[1] then
+        frame:SetPoint(p[1], UIParent, p[2] or p[1], p[3] or 0, p[4] or 0)
+    else
+        frame:SetPoint("CENTER", UIParent, "CENTER", 0, 160)
+    end
+end
+
+-- The X. In a dungeon: closed until the list changes or you come in again (the key still switches them). Out of it:
+-- the skills stay as they are now, nothing to put back.
+local function closeShown()
+    if preview then
+        preview = false
+    elseif list[1] and list[1].back then
+        for _, it in ipairs(list) do cdb.saved[it.name] = nil end
+        say("the pet's skills stay as they are now.")
+    else
+        closedKey = keyOf(list)
+    end
+    if InCombatLockdown() then frame:SetAlpha(0) end -- hidden for real after the fight
+    refresh()
+end
+
+local function iconEnter(self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText(NAME, 1, 1, 1)
+    local macro = macroOf(self.list or {})
+    if macro then
+        GameTooltip:AddLine("Click to switch: " .. listText(self.list) .. ".", 0.85, 0.85, 0.85, true)
+    end
+    local key = keyText()
+    GameTooltip:AddLine(key and ("Key: " .. key) or "No key bound: Key Bindings, AddOns.", 0.6, 0.6, 0.6, true)
+    GameTooltip:Show()
+end
+
+local function buildFrame()
+    local f = CreateFrame("Frame", "PetAutocastSwitchFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+    frame = f
+    f:SetSize(WIDTH, TOP + ICON + BOTTOM)
+    f:SetFrameStrata("HIGH")
+    f:SetClampedToScreen(true)
+    f:SetMovable(true)
+    f:EnableMouse(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", function(self)
+        if not InCombatLockdown() then self:StartMoving() end
+    end)
+    f:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        savePosition()
+    end)
+    if f.SetBackdrop then
+        f:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            edgeSize = 14, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+        f:SetBackdropColor(0.04, 0.04, 0.07, 0.92)
+        f:SetBackdropBorderColor(0.67, 0.83, 0.45, 1)
+    end
+    local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    title:SetPoint("TOP", 0, -12)
+    title:SetText(NAME)
+    local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
+    close:SetPoint("TOPRIGHT", 0, 0)
+    close:SetScript("OnClick", closeShown)
+
+    -- The icon: a secure button that runs the game's /petautocaston and /petautocastoff. It is there from the start
+    -- (hidden with the window), so the key works even after the X.
+    local b = CreateFrame("Button", BUTTON, f, "SecureActionButtonTemplate")
+    button = b
+    b:SetSize(ICON, ICON)
+    b:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -TOP)
+    -- The secure template picks the down or up edge itself, following the ActionButtonUseKeyDown setting.
+    b:RegisterForClicks("AnyUp", "AnyDown")
+    b.icon = b:CreateTexture(nil, "ARTWORK")
+    b.icon:SetAllPoints()
+    b.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    b:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+    local glow = b:CreateTexture(nil, "OVERLAY")
+    glow:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
+    glow:SetBlendMode("ADD")
+    glow:SetVertexColor(0.67, 0.83, 0.45)
+    glow:SetPoint("CENTER")
+    glow:SetSize(ICON * 1.9, ICON * 1.9)
+    local pulse = glow:CreateAnimationGroup()
+    pulse:SetLooping("BOUNCE")
+    local fade = pulse:CreateAnimation("Alpha")
+    fade:SetFromAlpha(1)
+    fade:SetToAlpha(0.2)
+    fade:SetDuration(0.6)
+    pulse:Play()
+    b:SetScript("PreClick", preClick)
+    b:SetScript("PostClick", postClick)
+    b:SetScript("OnEnter", iconEnter)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    header = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    header:SetPoint("TOPLEFT", b, "TOPRIGHT", 12, 0)
+    header:SetPoint("RIGHT", f, "RIGHT", -16, 0)
+    header:SetJustifyH("LEFT")
+    header:SetTextColor(0.75, 0.75, 0.75)
+    hint = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    hint:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 12, 10)
+    hint:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 10)
+    placeFrame()
+    f:Hide()
+end
+
+local function hintText()
+    local key = keyText()
+    return (key and ("Click the icon or press %s. Drag to move."):format(key)
+        or "Click the icon. Drag to move. A key can do it too: Key Bindings.")
+end
+
+-- Out of combat only: the rows for the list.
+local function layout(l)
+    local kind = placeHere()
+    if preview then
+        header:SetText("Preview: in a dungeon, switch")
+    elseif l[1].back then
+        header:SetText("Out of the dungeon: back as before")
+    else
+        header:SetText(kind == "raid" and "In a raid, switch" or "In a dungeon, switch")
+    end
+    for i, it in ipairs(l) do
+        local fs = lines[i]
+        if not fs then
+            fs = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
+            fs:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -4 - (i - 1) * LINE)
+            fs:SetPoint("RIGHT", frame, "RIGHT", -16, 0)
+            fs:SetJustifyH("LEFT")
+            lines[i] = fs
+        end
+        fs:SetText(("|T%s:18:18:0:0:64:64:5:59:5:59|t %s:  %s"):format(tostring(it.icon or QUESTION), it.name,
+            it.to and (GREEN .. "on|r") or (RED .. "off|r")))
+        fs:Show()
+    end
+    for i = #l + 1, #lines do lines[i]:Hide() end
+    button.icon:SetTexture(l[1].icon or QUESTION)
+    hint:SetText(hintText())
+    frame:SetHeight(TOP + math.max(ICON, 18 + #l * LINE) + BOTTOM)
+end
+
+-- Out of combat only: the icon's macro does what the list says (or nothing).
+local function setMacro(l)
+    local macro = macroOf(l)
+    button.list = l
+    if button.macro == macro then return end
+    button:SetAttribute("type", macro and "macro" or nil)
+    button:SetAttribute("macrotext", macro)
+    button.macro = macro
+end
+
+local function playSound()
+    if db.sound then pcall(PlaySound, (SOUNDKIT and SOUNDKIT.RAID_WARNING) or 8959, "Master") end
+end
+
+function refresh()
+    if not frame then return end
+    local l = plan()
+    if l and preview and #l == 0 then
+        preview = false -- done (or nothing to show): back to what counts here
+        l = plan()
+    end
+    if not l then -- the game hides the pet bar now: everything stays as it is
+        if ns.Changed then ns.Changed() end
+        return
+    end
+    -- In a fight the game lets no addon change the window or its icon's macro: that waits for the end of it. A list
+    -- done meanwhile fades the window (still there, a click does the same again: no harm).
+    if InCombatLockdown() then
+        pending = true
+        if #l == 0 and frame:IsShown() then frame:SetAlpha(0) end
+        if ns.Changed then ns.Changed() end
+        return
+    end
+    pending = false
+    list = l
+    setMacro(l)
+    local key = keyOf(l)
+    if #l == 0 or (key == closedKey and not preview) then
+        if #l == 0 then shownKey = nil end
+        frame:Hide()
+    else
+        -- the sound when the window comes up with a new list, not when a shown one changes
+        if key ~= shownKey and not frame:IsShown() then playSound() end
+        shownKey = key
+        layout(l)
+        frame:SetAlpha(1)
+        frame:Show()
+    end
+    if ns.Changed then ns.Changed() end
+end
+ns.refresh = function() refresh() end
+
+-- Many events come at once (the pet bar): one check for them all.
+local queued = false
+function queueRefresh()
+    if queued then return end
+    queued = true
+    C_Timer.After(0.2, function()
+        queued = false
+        refresh()
+    end)
+end
+
+------------------------------------------------------------------------------------------------ settings
+
+-- The settings window and the minimap button show the new state.
+function ns.Changed()
+    if ns.UI then ns.UI.Refresh() end
+    if ns.MinimapButton then ns.MinimapButton.Update() end
+end
+
+-- What the list shows now (as last set out of a fight).
+function ns.List()
+    return list
+end
+
+function ns.IsPreview()
+    return preview
+end
+
+-- For the settings: the pet's skills now, then the others with a choice. { name, icon, now (nil: not on the pet
+-- that is out), choice (true on, false off, nil leave it) }.
+function ns.SkillRows()
+    local out, seen = {}, {}
+    for _, s in ipairs(petSkills() or lastSkills) do
+        seen[s.name] = true
+        out[#out + 1] = { name = s.name, icon = s.icon, now = s.on, choice = cdb.skills[s.name] }
+    end
+    local rest = {}
+    for name in pairs(cdb.skills) do
+        if not seen[name] then rest[#rest + 1] = name end
+    end
+    table.sort(rest)
+    for _, name in ipairs(rest) do
+        out[#out + 1] = { name = name, icon = cdb.icons[name], choice = cdb.skills[name] }
+    end
+    return out
+end
+
+-- A skill's choice for dungeons: true on, false off, nil leave it alone.
+function ns.SetChoice(name, value)
+    if type(name) ~= "string" then return end
+    if value ~= nil then value = value and true or false end
+    cdb.skills[name] = value
+    refresh()
+end
+
+-- The skills to put back after the dungeon: { name = how it was }.
+function ns.Saved()
+    return cdb.saved
+end
+
+function ns.Set(key, value)
+    db[key] = value
+    if key == "restore" and not value then wipe(cdb.saved) end -- nothing to put back any more
+    refresh()
+end
+
+-- The minimap button's right-click and /petauto on | off.
+function ns.SetEnabled(on)
+    db.enabled = on and true or false
+    refresh()
+    say(db.enabled and "on." or "off. Right-click the minimap button (or /petauto on) to turn it on.")
+end
+
+-- The window as in a dungeon now, wherever you are. Its icon really switches the skills; after that, outside, the
+-- window offers to put them back. Again to hide it.
+function ns.Preview()
+    if preview then
+        preview = false
+        refresh()
+        return
+    end
+    if not db.enabled then
+        say("the addon is off. Turn it on first.")
+        return
+    end
+    if not hasPet() then
+        say("call your pet first.")
+        return
+    end
+    if not next(cdb.skills) then
+        say("choose what the skills do in a dungeon first (/petauto).")
+        return
+    end
+    if InCombatLockdown() then
+        say("not in a fight.")
+        return
+    end
+    preview = true
+    refresh()
+    if not preview then say("nothing to switch: the skills are already as chosen for a dungeon.") end
+end
+
+function ns.ResetPosition()
+    db.point = nil
+    if frame and not InCombatLockdown() then placeFrame() end
+    say("the window is back in the middle of the screen.")
+end
+
+------------------------------------------------------------------------------------------------ events
+
+local events = CreateFrame("Frame")
+events:RegisterEvent("ADDON_LOADED")
+events:RegisterEvent("PLAYER_ENTERING_WORLD")
+events:RegisterEvent("PLAYER_REGEN_DISABLED")
+events:RegisterEvent("PLAYER_REGEN_ENABLED")
+events:RegisterEvent("PET_BAR_UPDATE")
+events:RegisterEvent("PET_UI_UPDATE")
+events:RegisterEvent("UPDATE_BINDINGS")
+if events.RegisterUnitEvent then
+    events:RegisterUnitEvent("UNIT_PET", "player")
+else
+    events:RegisterEvent("UNIT_PET")
+end
+
+local function loadSettings()
+    PetAutocastSwitchDB = type(PetAutocastSwitchDB) == "table" and PetAutocastSwitchDB or {}
+    PetAutocastSwitchCharDB = type(PetAutocastSwitchCharDB) == "table" and PetAutocastSwitchCharDB or {}
+    db, cdb = PetAutocastSwitchDB, PetAutocastSwitchCharDB
+    for k, v in pairs(DEFAULTS) do
+        if db[k] == nil then db[k] = v end
+    end
+    for _, k in ipairs({ "skills", "saved", "icons" }) do
+        if type(cdb[k]) ~= "table" then cdb[k] = {} end
+    end
+    for _, t in ipairs({ cdb.skills, cdb.saved }) do
+        for name, v in pairs(t) do
+            if type(name) ~= "string" or type(v) ~= "boolean" then t[name] = nil end
+        end
+    end
+    ns.db, ns.cdb = db, cdb
+end
+
+-- In a dungeon with a pet whose skills can cast by themselves, and none chosen yet: where to choose them.
+local function hintOnce()
+    if hinted or next(cdb.skills) or not db.enabled or not placeHere() then return end
+    local skills = petSkills()
+    if skills and #skills > 0 then
+        hinted = true
+        say("choose what your pet's skills do in a dungeon: |cffffffff/petauto|r.")
+    end
+end
+
+events:SetScript("OnEvent", function(_, event, arg1)
+    if event == "ADDON_LOADED" then
+        if arg1 ~= ADDON then return end
+        loadSettings()
+        buildFrame()
+        if ns.MinimapButton then ns.MinimapButton.Init() end
+        events:UnregisterEvent("ADDON_LOADED")
+    elseif event == "PLAYER_ENTERING_WORLD" then
+        -- Each way in or out is new: a list closed with the X comes back. Checked now and again a moment later, when
+        -- the game has settled after the loading screen (the pet's bar comes late).
+        preview, closedKey = false, nil
+        settleUntil = (call(GetTime) or 0) + 2
+        refresh()
+        C_Timer.After(2, function()
+            refresh()
+            hintOnce()
+        end)
+    elseif event == "PLAYER_REGEN_DISABLED" then
+        if frame and frame:IsShown() then frame:SetAlpha(0.5) end -- out of the way in a fight, still clickable
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        if frame and frame:IsShown() then frame:SetAlpha(1) end
+        if pending then refresh() end
+    elseif event == "UPDATE_BINDINGS" then
+        if hint and frame:IsShown() then hint:SetText(hintText()) end
+        if ns.UI then ns.UI.Refresh() end
+    elseif event == "UNIT_PET" then
+        if plain(arg1) and arg1 == "player" then queueRefresh() end
+    else
+        queueRefresh()
+    end
+end)
+
+------------------------------------------------------------------------------------------------ /petauto
+
+local function status()
+    local kind, place = placeHere()
+    say(("%s. Here: %s. Pet: %s."):format(db.enabled and "On" or "Off",
+        kind and (place or kind) or "outside a dungeon", ns.PetName() or "none"))
+    local chosen = {}
+    for name, v in pairs(cdb.skills) do chosen[#chosen + 1] = { name = name, to = v } end
+    table.sort(chosen, function(a, b) return a.name < b.name end)
+    if #chosen > 0 then
+        say("in a dungeon: " .. listText(chosen) .. (db.raids and " (in raids too)." or " (not in raids)."))
+    else
+        say("no skill chosen yet: |cffffffff/petauto|r.")
+    end
+    local l = plan()
+    if not l then
+        say("the game hides the pet bar now (a fight).")
+    elseif #l > 0 then
+        say("to switch now: " .. listText(l) .. ".")
+    end
+    local back = {}
+    for name, v in pairs(cdb.saved) do back[#back + 1] = { name = name, to = v } end
+    table.sort(back, function(a, b) return a.name < b.name end)
+    if #back > 0 then say("back after the dungeon: " .. listText(back) .. ".") end
+    local key = keyText()
+    say(key and ("key: " .. key .. ".") or "no key bound (Key Bindings, AddOns, " .. NAME .. ").")
+end
+
+local HELP = {
+    "/petauto - the settings",
+    "/petauto preview - the window as in a dungeon now (again to hide it)",
+    "/petauto on | off - the addon on or off",
+    "/petauto raids - raids too, or dungeons only",
+    "/petauto back - put the skills back after a dungeon, or not",
+    "/petauto sound - sound on or off",
+    "/petauto status - what the addon knows now",
+    "/petauto minimap - hide or show the minimap button",
+    "/petauto reset - window back in the middle of the screen",
+}
+
+SLASH_PETAUTOCASTSWITCH1 = "/petauto"
+SLASH_PETAUTOCASTSWITCH2 = "/petautocastswitch"
+SlashCmdList.PETAUTOCASTSWITCH = function(msg)
+    msg = strlower(strtrim(msg or ""))
+    if msg == "" then
+        ns.UI.Toggle()
+    elseif msg == "preview" or msg == "test" then
+        ns.Preview()
+    elseif msg == "on" or msg == "off" then
+        ns.SetEnabled(msg == "on")
+    elseif msg == "raids" then
+        ns.Set("raids", not db.raids)
+        say(db.raids and "dungeons and raids." or "dungeons only.")
+    elseif msg == "back" then
+        ns.Set("restore", not db.restore)
+        say(db.restore and "the skills go back as they were after a dungeon." or "the skills stay after a dungeon.")
+    elseif msg == "sound" then
+        ns.Set("sound", not db.sound)
+        say("sound " .. (db.sound and "on." or "off."))
+    elseif msg == "minimap" then
+        ns.MinimapButton.Toggle()
+    elseif msg == "reset" then
+        ns.ResetPosition()
+    elseif msg == "status" then
+        status()
+    else
+        say("commands:")
+        for _, line in ipairs(HELP) do print("  " .. line) end
+    end
+end

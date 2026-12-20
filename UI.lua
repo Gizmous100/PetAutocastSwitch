@@ -1,0 +1,375 @@
+-- Pet Autocast Switch: the settings window (/petauto, the minimap button). It looks like Rep Reminder's and Track By
+-- Target's: a dark field with a thin edge, section titles, each group of options in a card with a stripe; here in
+-- the hunter's green. The skills card grows with the skills shown, and the options below it move down.
+local _, ns = ...
+
+local UI = {}
+ns.UI = UI
+
+local W = 520
+local ACCENT = { 0.67, 0.83, 0.45 }
+local GRAY = "|cff8c8c8c"
+local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
+local ROW = 28
+local frame, statusFS, lower, skillsBg, skillsStripe, emptyFS
+local skillsTop -- where the skills card starts, from the window's top
+local checks = {} -- every check box: { cb, fs, get, text } (text: a function when the label changes)
+local notes = {} -- gray lines: { fs, text function }
+local skillRows = {}
+
+-- The three choices for a skill, as columns: the check boxes' x from the window's left.
+local COLS = {
+    { label = "Leave", value = nil, x = W - 196,
+        tip = "The addon doesn't touch this skill." },
+    { label = "On", value = true, x = W - 132,
+        tip = "In a dungeon the pet casts it by itself." },
+    { label = "Off", value = false, x = W - 68,
+        tip = "In a dungeon the pet doesn't cast it by itself (you still can)." },
+}
+
+------------------------------------------------------------------------------------------------ fonts
+-- The chat font, one size scale for the window: 13 small, 14 body, 16 section, 20 title.
+local fonts = {}
+local function FontFile()
+    local file = ChatFontNormal and ChatFontNormal:GetFont()
+    return file or "Fonts\\ARIALN.TTF"
+end
+
+local function Font(name, size, r, g, b)
+    local fo = fonts[name]
+    if fo then return fo end
+    fo = CreateFont("PetAutocastSwitchFont" .. name)
+    fo:SetFont(FontFile(), size, "")
+    fo:SetTextColor(r, g, b)
+    fo:SetShadowColor(0, 0, 0, 1)
+    fo:SetShadowOffset(1, -1)
+    fonts[name] = fo
+    return fo
+end
+
+local FONT = {
+    Title = function() return Font("Title", 20, ACCENT[1], ACCENT[2], ACCENT[3]) end,
+    Section = function() return Font("Section", 16, ACCENT[1], ACCENT[2], ACCENT[3]) end,
+    Body = function() return Font("Body", 14, 0.92, 0.92, 0.92) end,
+    Small = function() return Font("Small", 13, 0.72, 0.72, 0.72) end,
+}
+
+------------------------------------------------------------------------------------------------ parts
+local function MakeButton(parent, text, width, onClick)
+    local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    b:SetSize(width, 24)
+    b:SetNormalFontObject(Font("Btn", 13, ACCENT[1], ACCENT[2], ACCENT[3]))
+    b:SetHighlightFontObject(Font("BtnHi", 13, 1, 1, 1))
+    b:SetDisabledFontObject(Font("BtnDis", 13, 0.5, 0.5, 0.5))
+    b:SetText(text)
+    b:SetScript("OnClick", onClick)
+    return b
+end
+
+local function Tip(owner, title, text)
+    GameTooltip:SetOwner(owner, "ANCHOR_BOTTOM")
+    GameTooltip:SetText(title, 1, 1, 1)
+    if text then GameTooltip:AddLine(text, 0.85, 0.85, 0.85, true) end
+    GameTooltip:Show()
+end
+
+local function TipScripts(widget, title, text)
+    widget:SetScript("OnEnter", function(self) Tip(self, title, text) end)
+    widget:SetScript("OnLeave", function() GameTooltip:Hide() end)
+end
+
+-- A check box at x, y (from the parent's top left). `get` reads the setting, `set` gets the new state. `text` is the
+-- label, or a function giving it (refreshed with the window). `tip`: { title, text }.
+local function MakeCheck(parent, x, y, text, tip, get, set)
+    local cb = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
+    cb:SetSize(24, 24)
+    cb:SetPoint("TOPLEFT", parent, "TOPLEFT", x, -y)
+    local fs = cb.Text or cb.text
+    if not fs then fs = cb:CreateFontString(nil, "OVERLAY") end
+    fs:SetFontObject(FONT.Body())
+    fs:ClearAllPoints()
+    fs:SetPoint("LEFT", cb, "RIGHT", 2, 0)
+    cb:SetScript("OnClick", function(self) set(self:GetChecked() and true or false) end)
+    if tip then TipScripts(cb, tip[1], tip[2]) end
+    checks[#checks + 1] = { cb = cb, fs = fs, get = get, text = text }
+    return cb
+end
+
+-- A small gray line. `text`: a function giving it (refreshed with the window).
+local function MakeNote(parent, x, y, text)
+    local fs = parent:CreateFontString(nil, "OVERLAY")
+    fs:SetFontObject(FONT.Small())
+    fs:SetPoint("TOPLEFT", parent, "TOPLEFT", x, -y)
+    notes[#notes + 1] = { fs = fs, text = text }
+    return fs
+end
+
+-- A section title with a gray line under it and a thin rule; returns the new y.
+local function Section(parent, y, text, subText)
+    local fs = parent:CreateFontString(nil, "OVERLAY")
+    fs:SetFontObject(FONT.Section())
+    fs:SetPoint("TOPLEFT", 18, -y)
+    fs:SetText(text)
+    y = y + 20
+    local s = parent:CreateFontString(nil, "OVERLAY")
+    s:SetFontObject(FONT.Small())
+    s:SetPoint("TOPLEFT", 18, -y)
+    s:SetWidth(W - 36)
+    s:SetJustifyH("LEFT")
+    s:SetText(subText)
+    y = y + s:GetStringHeight() + 6
+    local line = parent:CreateTexture(nil, "ARTWORK")
+    line:SetColorTexture(ACCENT[1], ACCENT[2], ACCENT[3], 0.35)
+    line:SetPoint("TOPLEFT", 18, -y)
+    line:SetSize(W - 36, 1)
+    return y + 10
+end
+
+-- A card: a light field with the stripe on its left, from y down `height`. Returns both, to resize them later.
+local function Card(parent, y, height)
+    local bg = parent:CreateTexture(nil, "BACKGROUND", nil, 1)
+    bg:SetColorTexture(1, 1, 1, 0.045)
+    bg:SetPoint("TOPLEFT", 16, -y)
+    bg:SetSize(W - 32, height)
+    local stripe = parent:CreateTexture(nil, "BORDER")
+    stripe:SetColorTexture(ACCENT[1], ACCENT[2], ACCENT[3], 0.9)
+    stripe:SetPoint("TOPLEFT", 16, -y)
+    stripe:SetSize(3, height)
+    return bg, stripe
+end
+
+------------------------------------------------------------------------------------------------ the state now
+
+local function SortedText(t)
+    local l = {}
+    for name, v in pairs(t) do l[#l + 1] = { name = name, to = v } end
+    table.sort(l, function(a, b) return a.name < b.name end)
+    return ns.ListText(l)
+end
+
+-- Two lines: where you are, the pet, on or off; then what waits and the key.
+local function StatusText()
+    local kind, place = ns.PlaceHere()
+    local here = kind and ("|cffffffff%s|r"):format(place or (kind == "raid" and "a raid" or "a dungeon"))
+        or (GRAY .. "outside a dungeon|r")
+    local pet = ns.PetName()
+    local line1 = ("Here: %s   ·   pet: %s   ·   addon: %s"):format(here,
+        pet and ("|cffffffff" .. pet .. "|r") or (GRAY .. "none out|r"),
+        ns.db.enabled and (ns.GREEN .. "on|r") or (ns.RED .. "off|r"))
+    local l = ns.Plan() or ns.List()
+    local what
+    if #l > 0 then
+        what = (l[1].back and "To put back now: " or "To switch now: ") .. "|cffffffff" .. ns.ListText(l) .. "|r"
+    elseif next(ns.Saved()) then
+        what = "Back after the dungeon: |cffffffff" .. SortedText(ns.Saved()) .. "|r"
+    else
+        what = GRAY .. "Nothing to switch now|r"
+    end
+    local key = ns.KeyText()
+    return line1, what .. "   ·   " .. (key and ("key: |cffffffff" .. key .. "|r") or (GRAY .. "no key|r"))
+end
+
+------------------------------------------------------------------------------------------------ the skills
+
+local function SkillRow(i)
+    if skillRows[i] then return skillRows[i] end
+    local r = { cbs = {} }
+    local y = skillsTop + 32 + (i - 1) * ROW -- under the column titles
+    r.name = frame:CreateFontString(nil, "OVERLAY")
+    r.name:SetFontObject(FONT.Body())
+    r.name:SetPoint("TOPLEFT", frame, "TOPLEFT", 28, -(y + 5))
+    r.name:SetWidth(COLS[1].x - 40)
+    r.name:SetJustifyH("LEFT")
+    r.name:SetWordWrap(false)
+    for c, col in ipairs(COLS) do
+        local cb = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
+        cb:SetSize(24, 24)
+        cb:SetPoint("TOPLEFT", frame, "TOPLEFT", col.x, -y)
+        local fs = cb.Text or cb.text
+        if fs then fs:SetText("") end
+        -- one choice of three: a click always picks this one (the window then checks only it)
+        cb:SetScript("OnClick", function() if r.skill then ns.SetChoice(r.skill, col.value) end end)
+        cb:SetScript("OnEnter", function(self) Tip(self, (r.skill or "") .. ": " .. col.label, col.tip) end)
+        cb:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        r.cbs[c] = cb
+    end
+    skillRows[i] = r
+    return r
+end
+
+-- The rows for the pet's skills and the others with a choice; the card and everything under it follow.
+local function LayoutSkills()
+    local entries = ns.SkillRows()
+    for i, e in ipairs(entries) do
+        local r = SkillRow(i)
+        r.skill = e.name
+        local now = e.now == nil and "not on this pet" or e.now and "now on" or "now off"
+        r.name:SetText(("|T%s:18:18:0:0:64:64:5:59:5:59|t  |cffffffff%s|r   %s%s|r"):format(
+            tostring(e.icon or QUESTION), e.name, GRAY, now))
+        r.name:Show()
+        for c, col in ipairs(COLS) do
+            r.cbs[c]:SetChecked(e.choice == col.value)
+            r.cbs[c]:Show()
+        end
+    end
+    for i = #entries + 1, #skillRows do
+        local r = skillRows[i]
+        r.skill = nil
+        r.name:Hide()
+        for _, cb in ipairs(r.cbs) do cb:Hide() end
+    end
+    if #entries == 0 then emptyFS:Show() else emptyFS:Hide() end
+    local height = 32 + math.max(#entries, 1) * ROW + 6
+    skillsBg:SetHeight(height)
+    skillsStripe:SetHeight(height)
+    local bottom = skillsTop + height + 16
+    lower:ClearAllPoints()
+    lower:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, -bottom)
+    frame:SetHeight(bottom + lower.height)
+end
+
+------------------------------------------------------------------------------------------------ window
+
+-- Everything under the skills card: the options and the foot. It moves down as the skills card grows.
+local function BuildLower()
+    lower = CreateFrame("Frame", nil, frame)
+    lower:SetSize(W, 10)
+    local y = Section(lower, 0, "OPTIONS", "The X on the window closes it until you come in again; out of a dungeon "
+        .. "it keeps the skills as they are. In a fight the window fades but still works.")
+    local top = y
+    y = y + 8
+    MakeCheck(lower, 28, y, "Addon on", { "Addon on", "Off: no window, and the key does nothing." },
+        function() return ns.db.enabled end, function(v) ns.SetEnabled(v) end)
+    y = y + ROW
+    MakeCheck(lower, 28, y, "In raids too", { "In raids too", "Off: dungeons only." },
+        function() return ns.db.raids end, function(v) ns.Set("raids", v) end)
+    y = y + ROW
+    MakeCheck(lower, 28, y, "Back as before after the dungeon",
+        { "Back as before", "Before it switches a skill, the addon notes how it was. Out of the dungeon the window "
+            .. "offers to put it back (one click again). The X there keeps them as they are." },
+        function() return ns.db.restore end, function(v) ns.Set("restore", v) end)
+    y = y + ROW
+    MakeCheck(lower, 28, y, "Sound with the window", { "Sound", "The raid warning sound when the window comes up." },
+        function() return ns.db.sound end, function(v) ns.Set("sound", v) end)
+    y = y + ROW
+    MakeCheck(lower, 28, y, "Minimap button",
+        { "Minimap button", "Left-click: this window. Right-click: the addon off or back on. Drag: move it round the "
+            .. "map." },
+        function() return not ns.db.minimapHide end, function(v) ns.MinimapButton.SetShown(v) end)
+    y = y + ROW + 2
+    MakeNote(lower, 32, y, function()
+        local key = ns.KeyText()
+        return key and ("Key for the window's icon: |cffffffff" .. key .. "|r (works with the window closed too)")
+            or "No key yet: Options, Key Bindings, AddOns, " .. ns.NAME .. "."
+    end)
+    y = y + 18 + 8
+    Card(lower, top, y - top)
+    y = y + 16
+
+    -- the foot: the chat commands on the left, the buttons on the right
+    local foot = lower:CreateFontString(nil, "OVERLAY")
+    foot:SetFontObject(FONT.Small())
+    foot:SetPoint("TOPLEFT", 18, -(y + 1))
+    foot:SetText("|cffffffff/petauto help|r: all chat commands")
+    local previewBtn = MakeButton(lower, "Preview", 90, function() ns.Preview() end)
+    previewBtn:SetPoint("TOPRIGHT", -16, -(y - 4))
+    TipScripts(previewBtn, "Preview", "Shows the window as in a dungeon now. Its icon really switches the skills; "
+        .. "then the window offers to put them back. Click again to hide it.")
+    local resetBtn = MakeButton(lower, "Window to the middle", 170, function() ns.ResetPosition() end)
+    resetBtn:SetPoint("RIGHT", previewBtn, "LEFT", -8, 0)
+    TipScripts(resetBtn, "Window to the middle", "Puts the window back in the middle of the screen. You can drag it "
+        .. "anywhere.")
+    lower.height = y + 20 + 14
+end
+
+local function Create()
+    if frame then return frame end
+    local f = CreateFrame("Frame", "PetAutocastSwitchSettings", UIParent, "BackdropTemplate")
+    frame = f
+    f:SetPoint("CENTER")
+    f:SetFrameStrata("HIGH")
+    f:SetToplevel(true)
+    f:SetMovable(true)
+    f:EnableMouse(true)
+    f:SetClampedToScreen(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", f.StartMoving)
+    f:SetScript("OnDragStop", f.StopMovingOrSizing)
+    f:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
+    f:SetBackdropColor(0.047, 0.055, 0.075, 0.97)
+    f:SetBackdropBorderColor(ACCENT[1], ACCENT[2], ACCENT[3], 0.8)
+    tinsert(UISpecialFrames, "PetAutocastSwitchSettings")
+
+    local title = f:CreateFontString(nil, "OVERLAY")
+    title:SetFontObject(FONT.Title())
+    title:SetPoint("TOPLEFT", 16, -14)
+    title:SetText(ns.NAME)
+    local sub = f:CreateFontString(nil, "OVERLAY")
+    sub:SetFontObject(FONT.Small())
+    sub:SetPoint("BOTTOMLEFT", title, "BOTTOMRIGHT", 10, 2)
+    sub:SetText("your pet's skills in dungeons")
+    local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
+    close:SetPoint("TOPRIGHT", -2, -2)
+
+    -- the state now: two lines of the whole width; each stays one line (cut at the end, never wrapped)
+    local y = 50
+    statusFS = {}
+    for i = 1, 2 do
+        local fs = f:CreateFontString(nil, "OVERLAY")
+        fs:SetFontObject(FONT.Body())
+        fs:SetPoint("TOPLEFT", 18, -(y + (i - 1) * 20))
+        fs:SetWidth(W - 36)
+        fs:SetJustifyH("LEFT")
+        fs:SetWordWrap(false)
+        statusFS[i] = fs
+    end
+    y = y + 46
+
+    y = Section(f, y, "IN A DUNGEON", "What each skill of your pet should do there. The game lets only you switch "
+        .. "them, not an addon: a window comes up, and one click on its icon (or your key) switches them all. A "
+        .. "skill of another pet stays on the list once chosen.")
+    skillsTop = y
+    skillsBg, skillsStripe = Card(f, y, 40)
+    for _, col in ipairs(COLS) do
+        local fs = f:CreateFontString(nil, "OVERLAY")
+        fs:SetFontObject(FONT.Small())
+        fs:SetPoint("TOP", f, "TOPLEFT", col.x + 12, -(y + 10))
+        fs:SetText(col.label)
+    end
+    emptyFS = f:CreateFontString(nil, "OVERLAY")
+    emptyFS:SetFontObject(FONT.Small())
+    emptyFS:SetPoint("TOPLEFT", 28, -(y + 37))
+    emptyFS:SetText("Call your pet to see its skills.")
+
+    BuildLower()
+    f:SetSize(W, y + 300)
+    f:SetScript("OnShow", function() UI.Refresh() end)
+    f:Hide()
+    return f
+end
+
+------------------------------------------------------------------------------------------------ refresh
+function UI.Refresh()
+    if not frame or not frame:IsShown() then return end
+    local line1, line2 = StatusText()
+    statusFS[1]:SetText(line1)
+    statusFS[2]:SetText(line2)
+    LayoutSkills()
+    for _, c in ipairs(checks) do
+        c.cb:SetChecked(c.get() and true or false)
+        c.fs:SetText(type(c.text) == "function" and c.text() or c.text)
+        -- the label is part of the box: a click on the text checks it too
+        c.cb:SetHitRectInsets(0, -(math.ceil(c.fs:GetStringWidth() or 0) + 4), 0, 0)
+    end
+    for _, n in ipairs(notes) do n.fs:SetText(n.text()) end
+end
+
+function UI.Show()
+    Create()
+    frame:Show()
+    UI.Refresh()
+end
+
+function UI.Toggle()
+    if frame and frame:IsShown() then frame:Hide() else UI.Show() end
+end

@@ -1,0 +1,590 @@
+-- Runs the addon (every .lua file of the .toc, in its order) against a fake WoW API. The game does not load this
+-- file: it is not in the .toc.
+-- Usage: luajit tests/test_petautocastswitch.lua [path to the addon's folder]
+---@diagnostic disable: undefined-field, param-type-mismatch
+local testDir = (arg[0] or ""):match("^(.*)[/\\]") or "."
+local addonDir = arg[1] or (testDir .. "/..")
+local realPrint = print
+---@diagnostic disable-next-line: undefined-global
+local loadfile, exit, openFile = loadfile, os.exit, io.open
+
+local printed = {}
+print = function(...)
+    local parts = {}
+    for i = 1, select("#", ...) do parts[#parts + 1] = tostring(select(i, ...)) end
+    printed[#printed + 1] = table.concat(parts, " ")
+end
+local function logHas(text)
+    for _, line in ipairs(printed) do if line:find(text, 1, true) then return true end end
+    return false
+end
+
+strlower = string.lower
+strtrim = function(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
+wipe = function(t) for k in pairs(t) do t[k] = nil end return t end
+tinsert = table.insert
+SlashCmdList = {}
+NUM_PET_ACTION_SLOTS = 10
+
+------------------------------------------------------------------------------------------------ the game state
+local S = {}
+local SECRET = setmetatable({}, { __tostring = function() return "<secret>" end })
+issecretvalue = function(v) return v == SECRET end
+
+-- A hunter's pet bar: the commands are tokens; Growl, Bite and Dash can cast by themselves; Eyes of the Beast
+-- stands for a skill that can't.
+local function freshBar()
+    return {
+        { name = "PET_ACTION_ATTACK", tex = "PET_ATTACK_TEXTURE", token = true },
+        { name = "PET_ACTION_FOLLOW", tex = "PET_FOLLOW_TEXTURE", token = true, active = true },
+        { name = "PET_ACTION_WAIT", tex = "PET_WAIT_TEXTURE", token = true },
+        { name = "Growl", tex = 132270, allowed = true, on = true },
+        { name = "Bite", tex = 132278, allowed = true, on = true },
+        { name = "Dash", tex = 132120, allowed = true, on = false },
+        { name = "Eyes of the Beast", tex = 132150 },
+        { name = "PET_MODE_ASSIST", tex = "PET_ASSIST_TEXTURE", token = true },
+        { name = "PET_MODE_DEFENSIVE", tex = "PET_DEFENSIVE_TEXTURE", token = true, active = true },
+        { name = "PET_MODE_PASSIVE", tex = "PET_PASSIVE_TEXTURE", token = true },
+    }
+end
+
+local function resetState()
+    S.time = 1000
+    S.inside, S.kind, S.instance = false, "none", nil
+    S.pet, S.petDead, S.petName = true, false, "Fang"
+    S.bar = freshBar()
+    S.barSecret = false      -- the game hides the pet bar's state (a fight can)
+    S.combat = false
+    S.sounds = 0
+    S.key = nil              -- the key bound to the icon
+    S.macroBlocked = false   -- the game ignores the macro's commands
+    S.macrosRun = 0
+end
+resetState()
+
+local function skill(name)
+    for _, e in ipairs(S.bar) do if e.name == name then return e end end
+end
+
+GetTime = function() return S.time end
+IsInInstance = function() return S.inside, S.kind end
+GetInstanceInfo = function() return S.instance or "Somewhere", S.kind, 1, "Normal", 5, 0, false, 1 end
+InCombatLockdown = function() return S.combat end
+PlaySound = function() S.sounds = S.sounds + 1 end
+SOUNDKIT = { RAID_WARNING = 8959 }
+UnitExists = function(unit) return unit == "pet" and S.pet end
+UnitIsDead = function(unit) return unit == "pet" and S.petDead end
+UnitName = function(unit) if unit == "pet" and S.pet then return S.petName end end
+GetPetActionInfo = function(slot)
+    local e = S.bar[slot]
+    if not e then return nil end
+    if S.barSecret then return SECRET, SECRET, SECRET, SECRET, SECRET, SECRET, SECRET end
+    return e.name, e.tex, e.token or false, e.active or false, e.allowed or false, e.on or false, 1000 + slot
+end
+GetBindingKey = function(action)
+    if action == "CLICK PetAutocastSwitchButton:LeftButton" then return S.key end
+end
+GetBindingText = function(key) return key end
+
+-- The game's secure /petautocaston and /petautocastoff, as the icon's macro runs them.
+local function runMacro(text)
+    S.macrosRun = S.macrosRun + 1
+    if S.macroBlocked or type(text) ~= "string" then return end
+    for line in text:gmatch("[^\n]+") do
+        local cmd, name = line:match("^/(%S+)%s+(.+)$")
+        local e = name and skill(name)
+        if e and e.allowed then
+            if cmd == "petautocaston" then e.on = true elseif cmd == "petautocastoff" then e.on = false end
+        end
+    end
+end
+
+local timers = {}
+C_Timer = { After = function(sec, fn) timers[#timers + 1] = { at = S.time + sec, fn = fn } end }
+-- Moves the clock on and runs the timers that came due, in order.
+local function advance(sec)
+    local target = S.time + sec
+    while true do
+        local best, bi
+        for i, t in ipairs(timers) do
+            if t.at <= target and (not best or t.at < best.at) then best, bi = t, i end
+        end
+        if not best then break end
+        table.remove(timers, bi)
+        if best.at > S.time then S.time = best.at end
+        best.fn()
+    end
+    S.time = target
+end
+
+------------------------------------------------------------------------------------------------ fake widgets
+local frames = {}
+local Obj = {}
+Obj.__index = function(_, key)
+    local m = rawget(Obj, key)
+    if m ~= nil then return m end
+    return function() end
+end
+local blocked = {}
+local objects = {} -- every widget, font strings and textures too
+local function newObj(parent, protected)
+    local o = setmetatable({ parent = parent or false, scripts = {}, events = {}, shown = true, alpha = 1,
+        attrs = {}, protected = protected or false, template = false }, Obj)
+    objects[#objects + 1] = o
+    -- A frame with a secure child is protected too.
+    if protected then
+        local p = parent
+        while p do p.protected = true; p = p.parent end
+    end
+    return o
+end
+local function guard(self, what)
+    if self.protected and S.combat then blocked[#blocked + 1] = what end
+end
+function Obj:RegisterEvent(e) self.events[e] = true end
+function Obj:RegisterUnitEvent(e) self.events[e] = true end
+function Obj:UnregisterEvent(e) self.events[e] = nil end
+function Obj:SetScript(name, fn) self.scripts[name] = fn end
+function Obj:GetScript(name) return self.scripts[name] end
+function Obj:Show() guard(self, "Show"); self.shown = true end
+function Obj:Hide() guard(self, "Hide"); self.shown = false end
+function Obj:IsShown() return self.shown end
+function Obj:SetAttribute(k, v) guard(self, "SetAttribute"); self.attrs[k] = v end
+function Obj:GetAttribute(k) return self.attrs[k] end
+function Obj:SetAlpha(a) self.alpha = a end
+function Obj:SetText(t) self.text = t end
+function Obj:GetText() return self.text end
+function Obj:SetTexture(t) self.texture = t end
+function Obj:GetPoint() return "CENTER", UIParent, "CENTER", 0, 160 end
+function Obj:CreateFontString() return newObj(self) end
+function Obj:CreateTexture() return newObj(self) end
+function Obj:CreateAnimationGroup() return newObj(self) end
+function Obj:CreateAnimation() return newObj(self) end
+function Obj:GetParent() return self.parent end
+function Obj:GetWidth() return 140 end
+function Obj:GetHeight() return 140 end
+function Obj:GetCenter() return 500, 400 end
+function Obj:GetEffectiveScale() return 1 end
+function Obj:GetStringHeight() return 14 end
+function Obj:GetStringWidth() return 120 end
+function Obj:SetChecked(v) self.checked = v and true or false end
+function Obj:GetChecked() return self.checked end
+function Obj:SetDesaturated(v) self.desaturated = v and true or false end
+function Obj:IsOwned() return false end
+-- A click as the game makes it: PreClick, the secure action on one edge (the up one: ActionButtonUseKeyDown off),
+-- PostClick. OnClick for plain buttons.
+function Obj:Click(mouse, down)
+    mouse = mouse or "LeftButton"
+    if self.scripts.PreClick then self.scripts.PreClick(self, mouse, down) end
+    if self.template == "SecureActionButtonTemplate" then
+        if not down and self.attrs.type == "macro" then runMacro(self.attrs.macrotext) end
+    elseif self.scripts.OnClick then
+        self.scripts.OnClick(self, mouse, down)
+    end
+    if self.scripts.PostClick then self.scripts.PostClick(self, mouse, down) end
+end
+
+UIParent = newObj(nil)
+GameTooltip = newObj(UIParent)
+Minimap = newObj(UIParent)
+UISpecialFrames = {}
+GetCursorPosition = function() return 600, 400 end
+CreateFont = function() return newObj(nil) end
+CreateFrame = function(_, name, parent, template)
+    local f = newObj(parent, template == "SecureActionButtonTemplate")
+    f.name, f.template = name, template
+    if template == "UICheckButtonTemplate" then f.Text = newObj(f) end
+    frames[#frames + 1] = f
+    if name then _G[name] = f end
+    return f
+end
+
+local function fire(event, ...)
+    for _, f in ipairs(frames) do
+        if f.events[event] and f.scripts.OnEvent then f.scripts.OnEvent(f, event, ...) end
+    end
+end
+
+------------------------------------------------------------------------------------------------ load the addon
+local ns = {}
+do
+    local toc = assert(openFile(addonDir .. "/PetAutocastSwitch.toc", "r"))
+    for line in toc:lines() do
+        line = line:gsub("\r", "")
+        if line:match("%.lua$") then
+            local chunk = assert(loadfile(addonDir .. "/" .. line))
+            chunk("PetAutocastSwitch", ns)
+        end
+    end
+    toc:close()
+end
+fire("ADDON_LOADED", "PetAutocastSwitch")
+
+------------------------------------------------------------------------------------------------ the checks
+local failures, checks = 0, 0
+local function check(cond, what)
+    checks = checks + 1
+    if not cond then
+        failures = failures + 1
+        realPrint("FAIL: " .. what)
+    end
+end
+
+local function window() return _G["PetAutocastSwitchFrame"] end
+local function shown() return window() ~= nil and window():IsShown() end
+local function icon() return _G["PetAutocastSwitchButton"] end
+local function macro() return icon().attrs.macrotext end
+-- A shown text of the window that has `text` in it.
+local function windowSays(text)
+    for _, o in ipairs(objects) do
+        if o.parent == window() and o.shown and type(o.text) == "string" and o.text:find(text, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+local function closeButton()
+    for _, f in ipairs(frames) do
+        if f.parent == window() and f.template == "UIPanelCloseButton" then return f end
+    end
+end
+-- A click on the window's icon (or its key): down, then up.
+local function clickIcon()
+    icon():Click("LeftButton", true)
+    icon():Click("LeftButton", false)
+    fire("PET_BAR_UPDATE")
+    advance(1.5)
+end
+
+local function enter(kind, name)
+    S.inside, S.kind, S.instance = true, kind or "party", name or "Stratholme"
+    fire("PLAYER_ENTERING_WORLD", false, false)
+    advance(3)
+end
+local function leave()
+    S.inside, S.kind, S.instance = false, "none", nil
+    fire("PLAYER_ENTERING_WORLD", false, false)
+    advance(3)
+end
+
+-- 0. Loaded: the icon is there from the start (for the key), the window hidden; the minimap button.
+check(icon() ~= nil and icon().template == "SecureActionButtonTemplate", "the icon is a secure button")
+check(_G["PetAutocastSwitchMinimapButton"] ~= nil, "minimap button made")
+check(BINDING_HEADER_PETAUTOCASTSWITCH == "Pet Autocast Switch", "the key's header")
+check(_G["BINDING_NAME_CLICK PetAutocastSwitchButton:LeftButton"] ~= nil, "the key's name")
+check(PetAutocastSwitchDB.enabled == true and PetAutocastSwitchDB.raids == true and PetAutocastSwitchDB.restore == true,
+    "defaults: on, raids, back as before")
+
+-- 1. Outside, nothing chosen: nothing.
+fire("PLAYER_ENTERING_WORLD", true, false)
+advance(3)
+check(not shown(), "no window outside")
+check(macro() == nil, "the icon does nothing")
+
+-- 2. In a dungeon with nothing chosen: no window, one line saying where to choose.
+printed = {}
+enter()
+check(not shown(), "no window with nothing chosen")
+check(logHas("/petauto"), "a line says where to choose the skills")
+printed = {}
+leave()
+enter()
+check(not logHas("/petauto"), "that line once a session")
+
+-- 3. Growl off, Dash on, Bite left alone: the window, its rows, the macro, the sound.
+S.sounds = 0
+ns.SetChoice("Growl", false)
+ns.SetChoice("Dash", true)
+check(shown(), "window once skills are chosen in a dungeon")
+check(macro() == "/petautocastoff Growl\n/petautocaston Dash", "the macro switches Growl off and Dash on")
+check(icon().attrs.type == "macro", "the icon runs a macro")
+check(S.sounds == 1, "one sound")
+check(windowSays("In a dungeon, switch"), "header: in a dungeon")
+check(windowSays("Growl") and windowSays("Dash") and not windowSays("Bite"), "rows: Growl and Dash, not Bite")
+check(icon().icon.texture == 132270, "the icon shows Growl's picture")
+fire("PET_BAR_UPDATE")
+advance(1)
+check(S.sounds == 1, "no second sound for the same list")
+
+-- 4. Clicked: switched, how they were kept, the window gone, a line says what was switched.
+printed = {}
+clickIcon()
+check(skill("Growl").on == false and skill("Dash").on == true, "Growl off, Dash on")
+check(skill("Bite").on == true, "Bite untouched")
+check(S.macrosRun == 1, "the macro ran once for the down and up")
+check(not shown(), "window gone once switched")
+check(macro() == nil, "the icon does nothing now")
+check(PetAutocastSwitchCharDB.saved.Growl == true and PetAutocastSwitchCharDB.saved.Dash == false,
+    "how they were before is kept")
+check(logHas("Growl off, Dash on."), "a line says what was switched")
+
+-- 5. Out of the dungeon: back as before, one click.
+S.sounds = 0
+leave()
+check(shown(), "window out of the dungeon")
+check(windowSays("Out of the dungeon: back as before"), "header: back as before")
+check(macro() == "/petautocaston Growl\n/petautocastoff Dash", "the macro puts them back")
+check(S.sounds == 1, "sound with it")
+clickIcon()
+check(skill("Growl").on == true and skill("Dash").on == false, "back as before")
+check(next(PetAutocastSwitchCharDB.saved) == nil, "nothing left to put back")
+check(not shown(), "window gone")
+
+-- 6. The X in a dungeon: closed until you come in again; the key still switches them.
+enter()
+check(shown(), "window again on the next entry")
+closeButton():Click()
+check(not shown(), "the X closes it")
+fire("PET_BAR_UPDATE")
+advance(1)
+check(not shown(), "it stays closed")
+check(macro() == "/petautocastoff Growl\n/petautocaston Dash", "the key still has the macro")
+leave()
+check(not shown(), "nothing to put back: nothing was switched")
+enter()
+check(shown(), "back on the next entry")
+clickIcon()
+check(not shown() and skill("Growl").on == false, "switched")
+
+-- 7. The X out of the dungeon: the skills stay as they are.
+leave()
+check(shown(), "back as before offered")
+printed = {}
+closeButton():Click()
+check(not shown(), "the X closes it")
+check(next(PetAutocastSwitchCharDB.saved) == nil, "nothing to put back any more")
+check(logHas("stay as they are"), "a line says they stay")
+check(skill("Growl").on == false and skill("Dash").on == true, "the skills unchanged")
+fire("PLAYER_ENTERING_WORLD", false, false)
+advance(3)
+check(not shown(), "not offered again")
+-- put them back by hand, as before
+skill("Growl").on, skill("Dash").on = true, false
+
+-- 8. Raids: only with the setting on. Battlegrounds never.
+ns.Set("raids", false)
+enter("raid", "Molten Core")
+check(not shown(), "no window in a raid with raids off")
+ns.Set("raids", true)
+check(shown(), "window in a raid with raids on")
+check(windowSays("In a raid, switch"), "header: in a raid")
+S.inside, S.kind = true, "pvp"
+fire("PLAYER_ENTERING_WORLD", false, false)
+advance(3)
+check(not shown(), "no window in a battleground")
+leave()
+
+-- 9. A fight: the window and its macro are not touched; the click still works; after the fight it all catches up.
+enter()
+check(shown(), "window before the fight")
+blocked = {}
+S.combat = true
+fire("PLAYER_REGEN_DISABLED")
+check(window().alpha == 0.5, "faded in a fight")
+S.barSecret = true
+fire("PET_BAR_UPDATE")
+advance(1)
+check(#blocked == 0, "nothing protected touched in a fight")
+check(shown(), "still there in the fight")
+printed = {}
+icon():Click("LeftButton", true)
+icon():Click("LeftButton", false)
+fire("PET_BAR_UPDATE")
+advance(2)
+check(skill("Growl").on == false and skill("Dash").on == true, "the click works in a fight")
+check(#blocked == 0, "still nothing protected touched")
+check(not logHas("did not switch"), "no wrong line while the bar is hidden")
+S.barSecret = false
+fire("PET_BAR_UPDATE")
+advance(1)
+check(window().alpha == 0, "done in the fight: faded out")
+check(#blocked == 0, "and not hidden yet")
+S.combat = false
+fire("PLAYER_REGEN_ENABLED")
+check(not shown(), "hidden after the fight")
+check(macro() == nil, "the macro cleared after the fight")
+leave()
+clickIcon()
+check(skill("Growl").on == true and skill("Dash").on == false, "back as before")
+
+-- 10. A pet called in a fight: the window waits for the end of it.
+S.pet = false
+fire("UNIT_PET", "player")
+advance(1)
+enter()
+check(not shown(), "no pet: no window")
+blocked = {}
+S.combat = true
+S.pet = true
+fire("UNIT_PET", "player")
+advance(1)
+check(not shown() and #blocked == 0, "the pet came in a fight: nothing yet")
+S.combat = false
+fire("PLAYER_REGEN_ENABLED")
+check(shown(), "the window after the fight")
+-- the pet dies: nothing to switch on a dead pet
+S.petDead = true
+fire("UNIT_PET", "player")
+advance(1)
+check(not shown(), "no window for a dead pet")
+S.petDead = false
+fire("UNIT_PET", "player")
+advance(1)
+check(shown(), "back once it lives")
+
+-- 11. The game ignores the click: a line says so, the window stays.
+S.macroBlocked = true
+printed = {}
+clickIcon()
+check(logHas("did not switch Growl, Dash"), "a line names what wasn't switched")
+check(shown(), "the window stays")
+S.macroBlocked = false
+
+-- 12. Off: no window and the key does nothing; on again: back.
+printed = {}
+ns.SetEnabled(false)
+check(not shown() and macro() == nil, "off: no window, no macro")
+check(logHas("off."), "a line says it is off")
+ns.SetEnabled(true)
+check(shown(), "on again: the window")
+clickIcon()
+leave()
+clickIcon()
+
+-- 13. Not back as before: nothing kept, nothing offered after.
+ns.Set("restore", false)
+enter()
+clickIcon()
+check(next(PetAutocastSwitchCharDB.saved) == nil, "nothing kept with back-as-before off")
+leave()
+check(not shown(), "nothing offered after")
+skill("Growl").on, skill("Dash").on = true, false
+ns.Set("restore", true)
+
+-- 14. Two dungeons before putting them back: how they were outside is kept.
+enter()
+clickIcon()
+leave() -- the window offers to put them back; ignored
+enter("party", "Scholomance")
+check(not shown(), "already as chosen: no window")
+skill("Growl").on = true -- turned on by hand inside
+fire("PET_BAR_UPDATE")
+advance(1)
+check(shown(), "switched by hand: offered again")
+clickIcon()
+check(PetAutocastSwitchCharDB.saved.Growl == true, "still how it was outside")
+leave()
+clickIcon()
+check(skill("Growl").on == true and skill("Dash").on == false, "back as outside")
+
+-- 15. Preview: the window outside as in a dungeon; the click switches; then back as before is offered.
+printed = {}
+ns.Preview()
+check(shown(), "preview shows the window outside")
+check(windowSays("Preview"), "header: preview")
+clickIcon()
+check(skill("Growl").on == false, "preview's click switched")
+check(shown() and windowSays("back as before"), "then back as before is offered")
+clickIcon()
+check(not shown() and skill("Growl").on == true, "and put back")
+ns.Preview()
+check(shown(), "preview again")
+ns.Preview()
+check(not shown(), "again: hidden")
+
+-- 16. The key shows in the window.
+S.key = "F8"
+enter()
+check(windowSays("press F8"), "the window names the key")
+leave()
+
+-- 17. The settings window: the pet's three skills, a chosen one not on this pet; a click picks a choice.
+ns.SetChoice("Claw", true)
+ns.UI.Show()
+check(_G["PetAutocastSwitchSettings"]:IsShown(), "settings window shown")
+local rowsFound = {}
+for _, o in ipairs(objects) do
+    if o.parent == _G["PetAutocastSwitchSettings"] and o.shown and type(o.text) == "string" then
+        for _, n in ipairs({ "Growl", "Bite", "Dash", "Claw", "Eyes of the Beast" }) do
+            if o.text:find("|cffffffff" .. n .. "|r", 1, true) then rowsFound[n] = o.text end
+        end
+    end
+end
+check(rowsFound.Growl and rowsFound.Bite and rowsFound.Dash, "rows for the pet's skills")
+check(rowsFound.Claw and rowsFound.Claw:find("not on this pet", 1, true), "a chosen skill of another pet")
+check(not rowsFound["Eyes of the Beast"], "no row for a skill that can't cast by itself")
+-- Bite's row: its "Off" box
+local boxes = {}
+for _, f in ipairs(frames) do
+    if f.parent == _G["PetAutocastSwitchSettings"] and f.template == "UICheckButtonTemplate" and f.shown then
+        boxes[#boxes + 1] = f
+    end
+end
+check(#boxes >= 12, "three boxes a row")
+-- rows in the bar's order: Growl, Bite, Dash, then Claw; boxes: Leave, On, Off
+boxes[6]:Click()
+check(PetAutocastSwitchCharDB.skills.Bite == false, "Bite's Off box picks off")
+boxes[4]:Click()
+check(PetAutocastSwitchCharDB.skills.Bite == nil, "Bite's Leave box leaves it alone")
+ns.SetChoice("Claw", nil)
+ns.UI.Toggle()
+
+-- 18. Commands.
+printed = {}
+SlashCmdList.PETAUTOCASTSWITCH("status")
+check(logHas("Dash on, Growl off"), "status names the choices")
+check(logHas("key: F8"), "status names the key")
+printed = {}
+SlashCmdList.PETAUTOCASTSWITCH("help")
+check(logHas("/petauto preview"), "help lists the commands")
+SlashCmdList.PETAUTOCASTSWITCH("off")
+check(PetAutocastSwitchDB.enabled == false, "/petauto off")
+SlashCmdList.PETAUTOCASTSWITCH("on")
+check(PetAutocastSwitchDB.enabled == true, "/petauto on")
+SlashCmdList.PETAUTOCASTSWITCH("raids")
+check(PetAutocastSwitchDB.raids == false, "/petauto raids")
+SlashCmdList.PETAUTOCASTSWITCH("raids")
+SlashCmdList.PETAUTOCASTSWITCH("minimap")
+check(PetAutocastSwitchDB.minimapHide == true, "/petauto minimap hides it")
+SlashCmdList.PETAUTOCASTSWITCH("minimap")
+SlashCmdList.PETAUTOCASTSWITCH("")
+check(_G["PetAutocastSwitchSettings"]:IsShown(), "/petauto opens the settings")
+
+-- 18b. Just after a loading screen the pet bar may be wrong: what waits to be put back is not forgotten then.
+SlashCmdList.PETAUTOCASTSWITCH("")
+enter()
+clickIcon()
+check(PetAutocastSwitchCharDB.saved.Growl == true, "Growl's outside state kept")
+skill("Growl").on = true -- the bar reads wrong for a moment after the loading screen
+S.inside, S.kind, S.instance = false, "none", nil
+fire("PLAYER_ENTERING_WORLD", false, false)
+advance(0.5)
+check(PetAutocastSwitchCharDB.saved.Growl == true, "not forgotten just after the loading screen")
+skill("Growl").on = false -- the real state comes
+fire("PET_BAR_UPDATE")
+advance(3)
+check(shown() and macro() == "/petautocaston Growl\n/petautocastoff Dash", "back as before still offered")
+clickIcon()
+check(next(PetAutocastSwitchCharDB.saved) == nil and not shown(), "put back")
+
+-- 19. Saved settings with junk in them are cleaned when the addon loads (loaded again here, as after a restart).
+rawset(_G, "PetAutocastSwitchCharDB", { skills = { Growl = "off", Dash = true, [5] = false }, saved = "x" })
+rawset(_G, "PetAutocastSwitchDB", { raids = false })
+do
+    local ns2 = {}
+    local toc = assert(openFile(addonDir .. "/PetAutocastSwitch.toc", "r"))
+    for line in toc:lines() do
+        line = line:gsub("\r", "")
+        if line:match("%.lua$") then assert(loadfile(addonDir .. "/" .. line))("PetAutocastSwitch", ns2) end
+    end
+    toc:close()
+    fire("ADDON_LOADED", "PetAutocastSwitch")
+    local c = PetAutocastSwitchCharDB
+    check(c.skills.Growl == nil and c.skills.Dash == true and c.skills[5] == nil, "only true/false choices kept")
+    check(type(c.saved) == "table" and next(c.saved) == nil, "a broken saved table made new")
+    check(type(c.icons) == "table", "the icons table made")
+    check(PetAutocastSwitchDB.raids == false and PetAutocastSwitchDB.enabled == true, "kept settings, defaults added")
+end
+
+realPrint(("%d checks, %d failed"):format(checks, failures))
+exit(failures == 0 and 0 or 1)

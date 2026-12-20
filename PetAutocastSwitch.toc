@@ -1,0 +1,15 @@
+## Interface: 16001
+## Title: |cffabd473Pet Autocast Switch|r
+## Notes: In a dungeon, switches the pet skills you choose to cast by themselves or not (Growl off, for one), and back as they were after you leave. The game lets only you switch them: one click on the window's icon, or a key. /petauto
+## Version: 1.0.0
+## X-License: MIT
+## SavedVariables: PetAutocastSwitchDB
+## SavedVariablesPerCharacter: PetAutocastSwitchCharDB
+## IconTexture: Interface\Icons\Ability_Hunter_BeastTaming
+## AddonCompartmentFunc: PetAutocastSwitch_OnCompartmentClick
+## AddonCompartmentFuncOnEnter: PetAutocastSwitch_OnCompartmentEnter
+## AddonCompartmentFuncOnLeave: PetAutocastSwitch_OnCompartmentLeave
+
+PetAutocastSwitch.lua
+UI.lua
+Minimap.lua

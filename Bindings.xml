@@ -1,0 +1,4 @@
+<Bindings>
+	<Binding name="CLICK PetAutocastSwitchButton:LeftButton" header="PETAUTOCASTSWITCH" category="ADDONS">
+	</Binding>
+</Bindings>
