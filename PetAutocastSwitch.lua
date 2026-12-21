@@ -1,7 +1,8 @@
--- Pet Autocast Switch: in a dungeon, sets the pet skills you choose to cast by themselves or not (Growl off, for one).
--- After you leave, it puts them back as they were. The game lets only the player switch them, with a click or a key;
--- an addon can't do it on its own (Midnight's rules, which WoW Forever has). So a window comes up in the middle of the
--- screen, and one click on its icon switches them all. A key can be bound to that icon too.
+-- Pet Autocast Switch: in a dungeon, sets the pet skills you choose to cast by themselves or not (Growl off, for one),
+-- and the pet's behavior (Passive, Defensive, Assist). After you leave, it puts them back as they were. The game lets
+-- only the player switch them, with a click or a key; an addon can't do it on its own (Midnight's rules, which WoW
+-- Forever has). So a window comes up in the middle of the screen, and one click on its icon switches them all. A key
+-- can be bound to that icon too.
 -- UI.lua is the settings window, Minimap.lua the button on the minimap, Bindings.xml the key.
 local ADDON, ns = ...
 
@@ -9,24 +10,40 @@ local NAME = "Pet Autocast Switch"
 local BUTTON = "PetAutocastSwitchButton" -- the window's icon; the key clicks it
 local BINDING = "CLICK " .. BUTTON .. ":LeftButton"
 BINDING_HEADER_PETAUTOCASTSWITCH = NAME
-_G["BINDING_NAME_" .. BINDING] = "Switch the pet's skills now"
+_G["BINDING_NAME_" .. BINDING] = "Switch the pet's skills and behavior now"
 ns.NAME, ns.BINDING = NAME, BINDING
 
 local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
 local GREEN, RED = "|cff5ad75a", "|cffff5c5c"
 ns.GREEN, ns.RED = GREEN, RED
 
+-- The pet's behaviors are tokens on its bar (PET_MODE_PASSIVE). The game's names and icons for them are its global
+-- strings; these when it has none. command: the game's own secure command for it.
+local STANCES = {
+    PET_MODE_ASSIST = { label = "Assist", icon = "Interface\\Icons\\Ability_Hunter_Pet_Assist",
+        command = "/petassist" },
+    PET_MODE_DEFENSIVE = { label = "Defensive", icon = "Interface\\Icons\\Ability_Defend", command = "/petdefensive" },
+    PET_MODE_PASSIVE = { label = "Passive", icon = "Interface\\Icons\\Ability_Seal", command = "/petpassive" },
+    PET_MODE_AGGRESSIVE = { label = "Aggressive", icon = "Interface\\Icons\\Ability_Racial_BloodRage",
+        command = "/petaggressive" },
+    PET_MODE_DEFENSIVEASSIST = { label = "Defensive Assist", icon = "Interface\\Icons\\Ability_Defend" },
+}
+local DEFAULT_STANCES = { "PET_MODE_ASSIST", "PET_MODE_DEFENSIVE", "PET_MODE_PASSIVE" } -- in the settings with no pet
+
 -- raids: raids count too, not only dungeons. restore: back as before after you leave.
 local DEFAULTS = { enabled = true, raids = true, restore = true, sound = true, minimapHide = false, minimapAngle = 220 }
 -- skills: [skill name] = true (on in a dungeon) or false (off); a skill not there is left alone.
 -- saved: [skill name] = how it was before the addon switched it in a dungeon (true: on), until it is back so.
 -- icons: [skill name] = its icon, for the settings when the pet with it isn't out.
+-- stance: the behavior in a dungeon (a token: PET_MODE_PASSIVE), nil to leave it. savedStance: the one before.
 local db, cdb = DEFAULTS, { skills = {}, saved = {}, icons = {} } -- the saved tables from ADDON_LOADED on
 
 local frame, button, header, hint
 local lines = {}         -- the window's rows: one font string per skill
 local list = {}          -- what the window offers now; its icon's macro does just this
 local lastSkills = {}    -- the pet's skills as last read (in a fight the game may hide them)
+local lastStances = {}   -- the behaviors on the pet's bar as last read: { token, label, icon, slot }
+local stanceNow          -- the behavior the pet has, as last read (nil: none, or no pet)
 local pending = false    -- a change waits for the end of the fight
 local preview = false    -- the settings' Preview: the window as in a dungeon, wherever you are
 local closedKey          -- the list closed with the X in a dungeon: not shown again until it changes or you come in
@@ -82,36 +99,84 @@ function ns.PetName()
     return (plain(name) and type(name) == "string") and name or "your pet"
 end
 
+-- On a mount the game sets the pet to Passive for a while: its behavior then says nothing about the one you chose.
+local function mounted()
+    local yes = call(IsMounted)
+    return plain(yes) and yes and true or false
+end
+
+local function isStance(token)
+    return type(token) == "string" and token:find("^PET_MODE_") ~= nil
+end
+
+-- "Passive": the game's name for it, as on the pet bar.
+local function stanceLabel(token)
+    local name = rawget(_G, token)
+    if type(name) == "string" and name ~= "" then return name end
+    if STANCES[token] then return STANCES[token].label end
+    return (token:gsub("^PET_MODE_", ""):lower():gsub("^%l", string.upper))
+end
+
+-- Its icon. The bar gives a name for it (PET_PASSIVE_TEXTURE), the game's global holds the picture.
+local function stanceIcon(token, texture)
+    local icon = type(texture) == "string" and rawget(_G, texture) or nil
+    if type(icon) == "string" or type(icon) == "number" then return icon end
+    if type(texture) == "number" or (type(texture) == "string" and texture:find("[\\/]")) then return texture end
+    return STANCES[token] and STANCES[token].icon or QUESTION
+end
+
+-- The behavior on the pet's bar now, as last read: { token, label, icon, slot }, or nil.
+local function stanceOnBar(token)
+    for _, st in ipairs(lastStances) do
+        if st.token == token then return st end
+    end
+    return nil
+end
+
 -- The skills on the pet's bar that can cast by themselves, in the bar's order: { name, icon, on }. Empty with no pet
--- out; nil while the game hides the bar's state (it can in a fight).
+-- out; nil while the game hides the bar's state (it can in a fight). Reads the behaviors too (lastStances, stanceNow).
 local function petSkills()
     if type(GetPetActionInfo) ~= "function" or not hasPet() then
-        lastSkills = {}
+        lastSkills, lastStances, stanceNow = {}, {}, nil
         return lastSkills
     end
-    local out, seen = {}, {}
+    local out, seen, stances, now = {}, {}, {}, nil
     for slot = 1, tonumber(NUM_PET_ACTION_SLOTS) or 10 do
         -- name, texture, isToken, isActive, autoCastAllowed, autoCastEnabled
-        local ok, name, texture, isToken, _, allowed, enabled = pcall(GetPetActionInfo, slot)
+        local ok, name, texture, isToken, active, allowed, enabled = pcall(GetPetActionInfo, slot)
         if ok then
             if not (plain(name) and plain(isToken) and plain(allowed) and plain(enabled)) then return nil end
-            -- Attack, Follow, Stay and the stances are tokens. A skill that can't cast by itself has no switch.
-            if type(name) == "string" and name ~= "" and not isToken and allowed and not seen[name] then
-                seen[name] = true
-                local icon = (plain(texture) and (type(texture) == "number" or type(texture) == "string")) and texture
-                    or nil
-                if icon then cdb.icons[name] = icon end
-                out[#out + 1] = { name = name, icon = icon, on = enabled and true or false }
+            -- Attack, Follow, Stay and the behaviors are tokens. A skill that can't cast by itself has no switch.
+            if type(name) == "string" and name ~= "" and not seen[name] then
+                if isToken and isStance(name) then
+                    if not plain(active) then return nil end
+                    seen[name] = true
+                    stances[#stances + 1] = { token = name, label = stanceLabel(name), slot = slot,
+                        icon = stanceIcon(name, plain(texture) and texture or nil) }
+                    if active then now = name end
+                elseif not isToken and allowed then
+                    seen[name] = true
+                    local icon = (plain(texture) and (type(texture) == "number" or type(texture) == "string"))
+                        and texture or nil
+                    if icon then cdb.icons[name] = icon end
+                    out[#out + 1] = { name = name, icon = icon, on = enabled and true or false }
+                end
             end
         end
     end
-    lastSkills = out
+    lastSkills, lastStances, stanceNow = out, stances, now
     return out
 end
 ns.PetSkills = petSkills
 
--- What to switch now, in the bar's order: { name, icon, to (true: on), back (to how it was before the dungeon) }.
--- nil while the game hides the pet bar's state.
+-- Just after a loading screen the pet bar may still be wrong: nothing is forgotten then.
+local function settled()
+    return (call(GetTime) or 0) >= settleUntil
+end
+
+-- What to switch now: the skills in the bar's order, { name, icon, to (true: on) }, then the behavior, { stance =
+-- true, name (its label), icon, to (its token), slot (on the bar), from (the one now) }. back: to how it was before
+-- the dungeon. nil while the game hides the pet bar's state.
 local function plan()
     if not db.enabled then return {} end
     local skills = petSkills()
@@ -126,11 +191,22 @@ local function plan()
             end
         elseif db.restore and cdb.saved[s.name] ~= nil then
             if cdb.saved[s.name] == s.on then
-                -- as it was before: nothing more to do. Not just after a loading screen, when the bar may be wrong.
-                if (call(GetTime) or 0) >= settleUntil then cdb.saved[s.name] = nil end
+                -- as it was before: nothing more to do
+                if settled() then cdb.saved[s.name] = nil end
             else
                 out[#out + 1] = { name = s.name, icon = s.icon, to = cdb.saved[s.name], back = true }
             end
+        end
+    end
+    if mounted() then return out end -- the behavior waits until you are off the mount
+    local want = inside and cdb.stance or (not inside and db.restore and cdb.savedStance) or nil
+    if want and not inside and want == stanceNow then
+        if settled() then cdb.savedStance = nil end
+    elseif want and want ~= stanceNow then
+        local st = stanceOnBar(want) -- a behavior this pet doesn't have can't be set
+        if st then
+            out[#out + 1] = { stance = true, name = st.label, icon = st.icon, to = want, slot = st.slot,
+                from = stanceNow, back = not inside or nil }
         end
     end
     return out
@@ -139,24 +215,40 @@ ns.Plan = plan
 
 local function keyOf(l)
     local parts = {}
-    for _, it in ipairs(l) do parts[#parts + 1] = it.name .. (it.to and "+" or "-") end
+    for _, it in ipairs(l) do
+        parts[#parts + 1] = it.stance and ("@" .. it.to) or (it.name .. (it.to and "+" or "-"))
+    end
     return table.concat(parts, ",")
 end
 
--- "Growl off, Claw on"
+-- "Growl off, Claw on, Passive"
 local function listText(l)
     local parts = {}
-    for _, it in ipairs(l) do parts[#parts + 1] = it.name .. (it.to and " on" or " off") end
+    for _, it in ipairs(l) do
+        parts[#parts + 1] = it.stance and it.name or (it.name .. (it.to and " on" or " off"))
+    end
     return table.concat(parts, ", ")
 end
 ns.ListText = listText
 
 -- The game's own secure commands: run from the icon's click (or its key), they work even in a fight. Each line sets
 -- one state, not a toggle, so running them twice does no harm.
+-- The behavior: its command, and a click on the pet bar's own button for it. On WoW Forever /petdefensive does
+-- nothing (Controller Forever found it) while the click works. The click comes twice, down and up: the bar's button
+-- acts on one of them, as the game's "act on key down" setting says.
 local function macroOf(l)
     local out = {}
     for _, it in ipairs(l) do
-        out[#out + 1] = (it.to and "/petautocaston " or "/petautocastoff ") .. it.name
+        if it.stance then
+            local command = STANCES[it.to] and STANCES[it.to].command
+            if command then out[#out + 1] = command end
+            if it.slot then
+                out[#out + 1] = "/click PetActionButton" .. it.slot .. " LeftButton 1"
+                out[#out + 1] = "/click PetActionButton" .. it.slot
+            end
+        else
+            out[#out + 1] = (it.to and "/petautocaston " or "/petautocastoff ") .. it.name
+        end
     end
     return #out > 0 and table.concat(out, "\n") or nil
 end
@@ -178,12 +270,19 @@ local clickToken = 0
 -- A moment after a click: what the game switched, and what it didn't.
 local function confirm(asked)
     local skills = petSkills()
-    if not skills or #skills == 0 then return end -- hidden in a fight, or the pet is gone: nothing to tell
+    -- hidden in a fight, or the pet is gone: nothing to tell
+    if not skills or (#skills == 0 and #lastStances == 0) then return end
     local now = {}
     for _, s in ipairs(skills) do now[s.name] = s.on end
-    local done, failed = {}, {}
+    local done, failed, failedStance = {}, {}, nil
     for _, it in ipairs(asked) do
-        if now[it.name] == it.to then
+        if it.stance then
+            if stanceNow == it.to then
+                done[#done + 1] = it
+            elseif stanceOnBar(it.to) and not mounted() then
+                failedStance = it.name
+            end
+        elseif now[it.name] == it.to then
             done[#done + 1] = it
         elseif now[it.name] ~= nil then
             failed[#failed + 1] = it.name
@@ -193,6 +292,9 @@ local function confirm(asked)
     if #failed > 0 then
         say(("the game did not switch %s. Right-click it on the pet bar."):format(table.concat(failed, ", ")))
     end
+    if failedStance then
+        say(("the game did not set your pet to %s. Click %s on the pet bar."):format(failedStance, failedStance))
+    end
 end
 
 -- Before the icon's macro runs: how each skill is now, so it can be put back after the dungeon. Kept only once: a
@@ -200,7 +302,13 @@ end
 local function preClick(self)
     if not db.restore then return end
     for _, it in ipairs(self.list or {}) do
-        if not it.back and cdb.saved[it.name] == nil then cdb.saved[it.name] = not it.to end
+        if it.back then
+            -- already a way back: nothing to note
+        elseif it.stance then
+            if cdb.savedStance == nil and it.from then cdb.savedStance = it.from end
+        elseif cdb.saved[it.name] == nil then
+            cdb.saved[it.name] = not it.to
+        end
     end
 end
 
@@ -238,13 +346,15 @@ local function placeFrame()
 end
 
 -- The X. In a dungeon: closed until the list changes or you come in again (the key still switches them). Out of it:
--- the skills stay as they are now, nothing to put back.
+-- the pet stays as it is now, nothing to put back.
 local function closeShown()
     if preview then
         preview = false
     elseif list[1] and list[1].back then
-        for _, it in ipairs(list) do cdb.saved[it.name] = nil end
-        say("the pet's skills stay as they are now.")
+        for _, it in ipairs(list) do
+            if it.stance then cdb.savedStance = nil else cdb.saved[it.name] = nil end
+        end
+        say("your pet stays as it is now.")
     else
         closedKey = keyOf(list)
     end
@@ -360,8 +470,13 @@ local function layout(l)
             fs:SetJustifyH("LEFT")
             lines[i] = fs
         end
-        fs:SetText(("|T%s:18:18:0:0:64:64:5:59:5:59|t %s:  %s"):format(tostring(it.icon or QUESTION), it.name,
-            it.to and (GREEN .. "on|r") or (RED .. "off|r")))
+        if it.stance then
+            fs:SetText(("|T%s:18:18:0:0:64:64:5:59:5:59|t Behavior:  |cffffffff%s|r"):format(
+                tostring(it.icon or QUESTION), it.name))
+        else
+            fs:SetText(("|T%s:18:18:0:0:64:64:5:59:5:59|t %s:  %s"):format(tostring(it.icon or QUESTION), it.name,
+                it.to and (GREEN .. "on|r") or (RED .. "off|r")))
+        end
         fs:Show()
     end
     for i = #l + 1, #lines do lines[i]:Hide() end
@@ -391,7 +506,8 @@ function refresh()
         preview = false -- done (or nothing to show): back to what counts here
         l = plan()
     end
-    if not l then -- the game hides the pet bar now: everything stays as it is
+    if not l then -- the game hides the pet bar now: everything stays as it is (a look again after the fight)
+        if InCombatLockdown() then pending = true end
         if ns.Changed then ns.Changed() end
         return
     end
@@ -477,14 +593,57 @@ function ns.SetChoice(name, value)
     refresh()
 end
 
--- The skills to put back after the dungeon: { name = how it was }.
-function ns.Saved()
-    return cdb.saved
+-- The behavior for dungeons: a token (PET_MODE_PASSIVE), or nil to leave it alone.
+function ns.SetStance(token)
+    if token ~= nil and not isStance(token) then return end
+    cdb.stance = token
+    refresh()
+end
+
+-- For the settings: the behaviors to choose from (the pet's own; the usual three with no pet out; and a chosen one
+-- this pet doesn't have), the one it has now, and the choice. { options = { { token, label, icon } }, now, choice }
+function ns.StanceRows()
+    petSkills()
+    local options, seen = {}, {}
+    local function add(token, label, icon)
+        if seen[token] then return end
+        seen[token] = true
+        options[#options + 1] = { token = token, label = label or stanceLabel(token), icon = icon or stanceIcon(token) }
+    end
+    if #lastStances > 0 then
+        for _, st in ipairs(lastStances) do add(st.token, st.label, st.icon) end
+    else
+        for _, token in ipairs(DEFAULT_STANCES) do add(token) end
+    end
+    if cdb.stance then add(cdb.stance) end
+    return { options = options, now = (not mounted()) and stanceNow or nil, mounted = mounted(), choice = cdb.stance }
+end
+
+-- A list as the window's (for ListText): the skills by name, then the behavior.
+local function sortedList(skills, stance)
+    local l = {}
+    for name, v in pairs(skills) do l[#l + 1] = { name = name, to = v } end
+    table.sort(l, function(a, b) return a.name < b.name end)
+    if stance then l[#l + 1] = { stance = true, name = stanceLabel(stance), to = stance } end
+    return l
+end
+
+-- What you chose for dungeons.
+function ns.ChosenList()
+    return sortedList(cdb.skills, cdb.stance)
+end
+
+-- What goes back after the dungeon: how it was before.
+function ns.SavedList()
+    return sortedList(cdb.saved, cdb.savedStance)
 end
 
 function ns.Set(key, value)
     db[key] = value
-    if key == "restore" and not value then wipe(cdb.saved) end -- nothing to put back any more
+    if key == "restore" and not value then -- nothing to put back any more
+        wipe(cdb.saved)
+        cdb.savedStance = nil
+    end
     refresh()
 end
 
@@ -511,8 +670,8 @@ function ns.Preview()
         say("call your pet first.")
         return
     end
-    if not next(cdb.skills) then
-        say("choose what the skills do in a dungeon first (/petauto).")
+    if not next(cdb.skills) and not cdb.stance then
+        say("choose what your pet does in a dungeon first (/petauto).")
         return
     end
     if InCombatLockdown() then
@@ -521,7 +680,7 @@ function ns.Preview()
     end
     preview = true
     refresh()
-    if not preview then say("nothing to switch: the skills are already as chosen for a dungeon.") end
+    if not preview then say("nothing to switch: your pet is already as chosen for a dungeon.") end
 end
 
 function ns.ResetPosition()
@@ -540,6 +699,7 @@ events:RegisterEvent("PLAYER_REGEN_ENABLED")
 events:RegisterEvent("PET_BAR_UPDATE")
 events:RegisterEvent("PET_UI_UPDATE")
 events:RegisterEvent("UPDATE_BINDINGS")
+pcall(events.RegisterEvent, events, "PLAYER_MOUNT_DISPLAY_CHANGED") -- on or off a mount: the behavior counts again
 if events.RegisterUnitEvent then
     events:RegisterUnitEvent("UNIT_PET", "player")
 else
@@ -561,16 +721,19 @@ local function loadSettings()
             if type(name) ~= "string" or type(v) ~= "boolean" then t[name] = nil end
         end
     end
+    for _, k in ipairs({ "stance", "savedStance" }) do
+        if not isStance(cdb[k]) then cdb[k] = nil end
+    end
     ns.db, ns.cdb = db, cdb
 end
 
 -- In a dungeon with a pet whose skills can cast by themselves, and none chosen yet: where to choose them.
 local function hintOnce()
-    if hinted or next(cdb.skills) or not db.enabled or not placeHere() then return end
+    if hinted or next(cdb.skills) or cdb.stance or not db.enabled or not placeHere() then return end
     local skills = petSkills()
     if skills and #skills > 0 then
         hinted = true
-        say("choose what your pet's skills do in a dungeon: |cffffffff/petauto|r.")
+        say("choose what your pet does in a dungeon: |cffffffff/petauto|r.")
     end
 end
 
@@ -612,13 +775,11 @@ local function status()
     local kind, place = placeHere()
     say(("%s. Here: %s. Pet: %s."):format(db.enabled and "On" or "Off",
         kind and (place or kind) or "outside a dungeon", ns.PetName() or "none"))
-    local chosen = {}
-    for name, v in pairs(cdb.skills) do chosen[#chosen + 1] = { name = name, to = v } end
-    table.sort(chosen, function(a, b) return a.name < b.name end)
+    local chosen = ns.ChosenList()
     if #chosen > 0 then
         say("in a dungeon: " .. listText(chosen) .. (db.raids and " (in raids too)." or " (not in raids)."))
     else
-        say("no skill chosen yet: |cffffffff/petauto|r.")
+        say("nothing chosen yet: |cffffffff/petauto|r.")
     end
     local l = plan()
     if not l then
@@ -626,9 +787,7 @@ local function status()
     elseif #l > 0 then
         say("to switch now: " .. listText(l) .. ".")
     end
-    local back = {}
-    for name, v in pairs(cdb.saved) do back[#back + 1] = { name = name, to = v } end
-    table.sort(back, function(a, b) return a.name < b.name end)
+    local back = ns.SavedList()
     if #back > 0 then say("back after the dungeon: " .. listText(back) .. ".") end
     local key = keyText()
     say(key and ("key: " .. key .. ".") or "no key bound (Key Bindings, AddOns, " .. NAME .. ").")
@@ -639,7 +798,7 @@ local HELP = {
     "/petauto preview - the window as in a dungeon now (again to hide it)",
     "/petauto on | off - the addon on or off",
     "/petauto raids - raids too, or dungeons only",
-    "/petauto back - put the skills back after a dungeon, or not",
+    "/petauto back - put the pet back as it was after a dungeon, or not",
     "/petauto sound - sound on or off",
     "/petauto status - what the addon knows now",
     "/petauto minimap - hide or show the minimap button",
@@ -661,7 +820,7 @@ SlashCmdList.PETAUTOCASTSWITCH = function(msg)
         say(db.raids and "dungeons and raids." or "dungeons only.")
     elseif msg == "back" then
         ns.Set("restore", not db.restore)
-        say(db.restore and "the skills go back as they were after a dungeon." or "the skills stay after a dungeon.")
+        say(db.restore and "your pet goes back as it was after a dungeon." or "your pet stays as set after a dungeon.")
     elseif msg == "sound" then
         ns.Set("sound", not db.sound)
         say("sound " .. (db.sound and "on." or "off."))

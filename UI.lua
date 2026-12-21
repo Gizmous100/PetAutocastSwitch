@@ -1,6 +1,7 @@
 -- Pet Autocast Switch: the settings window (/petauto, the minimap button). It looks like Rep Reminder's and Track By
 -- Target's: a dark field with a thin edge, section titles, each group of options in a card with a stripe; here in
--- the hunter's green. The skills card grows with the skills shown, and the options below it move down.
+-- the hunter's green. The behavior card comes first; the skills card grows with the skills shown, and the options
+-- below it move down.
 local _, ns = ...
 
 local UI = {}
@@ -12,10 +13,22 @@ local GRAY = "|cff8c8c8c"
 local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
 local ROW = 28
 local frame, statusFS, lower, skillsBg, skillsStripe, emptyFS
+local behavior, behaviorName -- the behavior card and its first line
 local skillsTop -- where the skills card starts, from the window's top
 local checks = {} -- every check box: { cb, fs, get, text } (text: a function when the label changes)
 local notes = {} -- gray lines: { fs, text function }
 local skillRows = {}
+local stanceBoxes = {} -- the behavior card's boxes: { cb, fs, token, label, tip }
+local BEHAVIOR_H = 2 * ROW + 12
+local PET_ICON = "Interface\\Icons\\Ability_Hunter_BeastTaming"
+
+-- What each behavior does, for its box's tooltip.
+local STANCE_TIPS = {
+    PET_MODE_ASSIST = "In a dungeon the pet attacks your target.",
+    PET_MODE_DEFENSIVE = "In a dungeon the pet attacks what attacks you or it.",
+    PET_MODE_PASSIVE = "In a dungeon the pet attacks only when you send it.",
+    PET_MODE_AGGRESSIVE = "In a dungeon the pet attacks any enemy near it.",
+}
 
 -- The three choices for a skill, as columns: the check boxes' x from the window's left.
 local COLS = {
@@ -140,13 +153,6 @@ end
 
 ------------------------------------------------------------------------------------------------ the state now
 
-local function SortedText(t)
-    local l = {}
-    for name, v in pairs(t) do l[#l + 1] = { name = name, to = v } end
-    table.sort(l, function(a, b) return a.name < b.name end)
-    return ns.ListText(l)
-end
-
 -- Two lines: where you are, the pet, on or off; then what waits and the key.
 local function StatusText()
     local kind, place = ns.PlaceHere()
@@ -157,16 +163,70 @@ local function StatusText()
         pet and ("|cffffffff" .. pet .. "|r") or (GRAY .. "none out|r"),
         ns.db.enabled and (ns.GREEN .. "on|r") or (ns.RED .. "off|r"))
     local l = ns.Plan() or ns.List()
+    local saved = ns.SavedList()
     local what
     if #l > 0 then
         what = (l[1].back and "To put back now: " or "To switch now: ") .. "|cffffffff" .. ns.ListText(l) .. "|r"
-    elseif next(ns.Saved()) then
-        what = "Back after the dungeon: |cffffffff" .. SortedText(ns.Saved()) .. "|r"
+    elseif #saved > 0 then
+        what = "Back after the dungeon: |cffffffff" .. ns.ListText(saved) .. "|r"
     else
         what = GRAY .. "Nothing to switch now|r"
     end
     local key = ns.KeyText()
     return line1, what .. "   ·   " .. (key and ("key: |cffffffff" .. key .. "|r") or (GRAY .. "no key|r"))
+end
+
+------------------------------------------------------------------------------------------------ the behavior
+
+local function StanceBox(i)
+    if stanceBoxes[i] then return stanceBoxes[i] end
+    local r = {}
+    local cb = CreateFrame("CheckButton", nil, behavior, "UICheckButtonTemplate")
+    cb:SetSize(24, 24)
+    local fs = cb.Text or cb.text
+    if not fs then fs = cb:CreateFontString(nil, "OVERLAY") end
+    fs:SetFontObject(FONT.Body())
+    fs:ClearAllPoints()
+    fs:SetPoint("LEFT", cb, "RIGHT", 2, 0)
+    -- one choice of these: a click always picks this one (the window then checks only it)
+    cb:SetScript("OnClick", function() ns.SetStance(r.token) end)
+    cb:SetScript("OnEnter", function(self) Tip(self, "Behavior: " .. (r.label or ""), r.tip) end)
+    cb:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    r.cb, r.fs = cb, fs
+    stanceBoxes[i] = r
+    return r
+end
+
+-- The first line says what the pet does now; under it a box for Leave and for each behavior, side by side.
+local function LayoutBehavior()
+    local b = ns.StanceRows()
+    local now, icon
+    for _, o in ipairs(b.options) do
+        if o.token == b.now then now, icon = o.label, o.icon end
+    end
+    local state = b.mounted and "on a mount: Passive for now" or now and ("now " .. now)
+        or (ns.PetName() and "now none" or "no pet out")
+    behaviorName:SetText(("|T%s:18:18:0:0:64:64:5:59:5:59|t  |cffffffffBehavior|r   %s%s|r"):format(
+        tostring(icon or PET_ICON), GRAY, state))
+    local opts = { { label = "Leave", tip = "The addon doesn't change how your pet acts." } }
+    for _, o in ipairs(b.options) do
+        opts[#opts + 1] = { token = o.token, label = o.label,
+            tip = STANCE_TIPS[o.token] or ("In a dungeon the pet is set to " .. o.label .. ".") }
+    end
+    local x = 28
+    for i, o in ipairs(opts) do
+        local r = StanceBox(i)
+        r.token, r.label, r.tip = o.token, o.label, o.tip
+        r.cb:ClearAllPoints()
+        r.cb:SetPoint("TOPLEFT", behavior, "TOPLEFT", x, -(ROW + 4))
+        r.fs:SetText(o.label)
+        r.cb:SetChecked(b.choice == o.token)
+        local w = math.ceil(r.fs:GetStringWidth() or 0)
+        r.cb:SetHitRectInsets(0, -(w + 4), 0, 0) -- the label is part of the box
+        r.cb:Show()
+        x = x + 26 + w + 22
+    end
+    for i = #opts + 1, #stanceBoxes do stanceBoxes[i].cb:Hide() end
 end
 
 ------------------------------------------------------------------------------------------------ the skills
@@ -307,7 +367,7 @@ local function Create()
     local sub = f:CreateFontString(nil, "OVERLAY")
     sub:SetFontObject(FONT.Small())
     sub:SetPoint("BOTTOMLEFT", title, "BOTTOMRIGHT", 10, 2)
-    sub:SetText("your pet's skills in dungeons")
+    sub:SetText("your pet in dungeons")
     local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
     close:SetPoint("TOPRIGHT", -2, -2)
 
@@ -325,9 +385,20 @@ local function Create()
     end
     y = y + 46
 
-    y = Section(f, y, "IN A DUNGEON", "What each skill of your pet should do there. The game lets only you switch "
-        .. "them, not an addon: a window comes up, and one click on its icon (or your key) switches them all. A "
-        .. "skill of another pet stays on the list once chosen.")
+    y = Section(f, y, "IN A DUNGEON", "How your pet should act there, and what each of its skills should do. The "
+        .. "game lets only you switch them, not an addon: a window comes up, and one click on its icon (or your key) "
+        .. "switches them all. A skill of another pet stays on the list once chosen.")
+    behavior = CreateFrame("Frame", nil, f)
+    behavior:SetPoint("TOPLEFT", f, "TOPLEFT", 0, -y)
+    behavior:SetSize(W, BEHAVIOR_H)
+    Card(behavior, 0, BEHAVIOR_H)
+    behaviorName = behavior:CreateFontString(nil, "OVERLAY")
+    behaviorName:SetFontObject(FONT.Body())
+    behaviorName:SetPoint("TOPLEFT", behavior, "TOPLEFT", 28, -9)
+    behaviorName:SetWidth(W - 56)
+    behaviorName:SetJustifyH("LEFT")
+    behaviorName:SetWordWrap(false)
+    y = y + BEHAVIOR_H + 10
     skillsTop = y
     skillsBg, skillsStripe = Card(f, y, 40)
     for _, col in ipairs(COLS) do
@@ -354,6 +425,7 @@ function UI.Refresh()
     local line1, line2 = StatusText()
     statusFS[1]:SetText(line1)
     statusFS[2]:SetText(line2)
+    LayoutBehavior()
     LayoutSkills()
     for _, c in ipairs(checks) do
         c.cb:SetChecked(c.get() and true or false)

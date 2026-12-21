@@ -59,17 +59,30 @@ local function resetState()
     S.key = nil              -- the key bound to the icon
     S.macroBlocked = false   -- the game ignores the macro's commands
     S.macrosRun = 0
+    S.mounted = false        -- on a mount the game sets the pet to Passive for a while
+    S.activeSecret = false   -- the game hides which behavior is on (a fight can)
 end
 resetState()
 
 local function skill(name)
     for _, e in ipairs(S.bar) do if e.name == name then return e end end
 end
+-- The behavior the pet has now, and setting it as the game does: one of them on, the others off.
+local function stanceIs()
+    for _, e in ipairs(S.bar) do if e.name:find("^PET_MODE_") and e.active then return e.name end end
+end
+local function setStance(token)
+    for _, e in ipairs(S.bar) do
+        if e.name:find("^PET_MODE_") then e.active = (e.name == token) end
+    end
+end
 
 GetTime = function() return S.time end
 IsInInstance = function() return S.inside, S.kind end
 GetInstanceInfo = function() return S.instance or "Somewhere", S.kind, 1, "Normal", 5, 0, false, 1 end
 InCombatLockdown = function() return S.combat end
+IsMounted = function() return S.mounted end
+PET_PASSIVE_TEXTURE = "Interface\\Icons\\Ability_Seal" -- the game's global for Passive's picture
 PlaySound = function() S.sounds = S.sounds + 1 end
 SOUNDKIT = { RAID_WARNING = 8959 }
 UnitExists = function(unit) return unit == "pet" and S.pet end
@@ -79,22 +92,34 @@ GetPetActionInfo = function(slot)
     local e = S.bar[slot]
     if not e then return nil end
     if S.barSecret then return SECRET, SECRET, SECRET, SECRET, SECRET, SECRET, SECRET end
-    return e.name, e.tex, e.token or false, e.active or false, e.allowed or false, e.on or false, 1000 + slot
+    local active = e.active or false
+    if S.activeSecret and e.name:find("^PET_MODE_") then active = SECRET end
+    return e.name, e.tex, e.token or false, active, e.allowed or false, e.on or false, 1000 + slot
 end
 GetBindingKey = function(action)
     if action == "CLICK PetAutocastSwitchButton:LeftButton" then return S.key end
 end
 GetBindingText = function(key) return key end
 
--- The game's secure /petautocaston and /petautocastoff, as the icon's macro runs them.
+-- The game's secure commands, as the icon's macro runs them: /petautocaston and /petautocastoff; the behaviors'
+-- commands, where /petdefensive does nothing (as on WoW Forever); /click on the pet bar's own buttons.
+local STANCE_COMMANDS = { petassist = "PET_MODE_ASSIST", petdefensive = false, petpassive = "PET_MODE_PASSIVE" }
 local function runMacro(text)
     S.macrosRun = S.macrosRun + 1
+    S.clicks = {}
     if S.macroBlocked or type(text) ~= "string" then return end
     for line in text:gmatch("[^\n]+") do
-        local cmd, name = line:match("^/(%S+)%s+(.+)$")
-        local e = name and skill(name)
-        if e and e.allowed then
-            if cmd == "petautocaston" then e.on = true elseif cmd == "petautocastoff" then e.on = false end
+        local cmd, rest = line:match("^/(%S+)%s*(.*)$")
+        if cmd == "petautocaston" or cmd == "petautocastoff" then
+            local e = skill(rest)
+            if e and e.allowed then e.on = (cmd == "petautocaston") end
+        elseif STANCE_COMMANDS[cmd] then
+            setStance(STANCE_COMMANDS[cmd])
+        elseif cmd == "click" then
+            S.clicks[#S.clicks + 1] = rest
+            local slot = tonumber(rest:match("^PetActionButton(%d+)"))
+            local e = slot and S.bar[slot]
+            if e and e.token and e.name:find("^PET_MODE_") then setStance(e.name) end
         end
     end
 end
@@ -353,7 +378,7 @@ printed = {}
 closeButton():Click()
 check(not shown(), "the X closes it")
 check(next(PetAutocastSwitchCharDB.saved) == nil, "nothing to put back any more")
-check(logHas("stay as they are"), "a line says they stay")
+check(logHas("stays as it is"), "a line says it stays")
 check(skill("Growl").on == false and skill("Dash").on == true, "the skills unchanged")
 fire("PLAYER_ENTERING_WORLD", false, false)
 advance(3)
@@ -567,8 +592,185 @@ check(shown() and macro() == "/petautocaston Growl\n/petautocastoff Dash", "back
 clickIcon()
 check(next(PetAutocastSwitchCharDB.saved) == nil and not shown(), "put back")
 
--- 19. Saved settings with junk in them are cleaned when the addon loads (loaded again here, as after a restart).
-rawset(_G, "PetAutocastSwitchCharDB", { skills = { Growl = "off", Dash = true, [5] = false }, saved = "x" })
+-- 19. The behavior: Passive in a dungeon, Defensive again after. The game's command and a click on the pet bar's own
+-- button for it (here, as on WoW Forever, /petdefensive does nothing and the click does it).
+local function anySays(text)
+    for _, o in ipairs(objects) do
+        if o.shown and type(o.text) == "string" and o.text:find(text, 1, true) then return true end
+    end
+    return false
+end
+ns.SetChoice("Growl", nil)
+ns.SetChoice("Dash", nil)
+ns.SetStance("PET_MODE_PASSIVE")
+check(PetAutocastSwitchCharDB.stance == "PET_MODE_PASSIVE", "Passive chosen")
+check(not shown(), "outside: no window for the behavior")
+S.sounds = 0
+enter()
+check(shown(), "window for the behavior in a dungeon")
+check(macro() == "/petpassive\n/click PetActionButton10 LeftButton 1\n/click PetActionButton10",
+    "the macro: /petpassive and a click on the bar's Passive, down and up")
+check(windowSays("Behavior:  |cffffffffPassive|r"), "row: Behavior: Passive")
+check(icon().icon.texture == "Interface\\Icons\\Ability_Seal", "the icon shows Passive's picture")
+check(S.sounds == 1, "sound with it")
+printed = {}
+clickIcon()
+check(stanceIs() == "PET_MODE_PASSIVE", "Passive now")
+check(PetAutocastSwitchCharDB.savedStance == "PET_MODE_DEFENSIVE", "Defensive kept, to put back")
+check(logHas("Passive."), "a line says so")
+check(not shown(), "window gone")
+leave()
+check(shown() and windowSays("back as before"), "back as before offered")
+check(macro() == "/petdefensive\n/click PetActionButton9 LeftButton 1\n/click PetActionButton9",
+    "the macro puts Defensive back")
+clickIcon()
+check(stanceIs() == "PET_MODE_DEFENSIVE", "Defensive again: the click did it")
+check(PetAutocastSwitchCharDB.savedStance == nil and not shown(), "nothing left to put back")
+
+-- 19b. Skills and the behavior in one click. The game ignores it: lines say what to click.
+ns.SetChoice("Growl", false)
+enter()
+check(macro() == "/petautocastoff Growl\n/petpassive\n/click PetActionButton10 LeftButton 1\n/click PetActionButton10",
+    "skills first, then the behavior")
+S.macroBlocked = true
+printed = {}
+clickIcon()
+check(logHas("did not switch Growl."), "a line names the skill")
+check(logHas("did not set your pet to Passive. Click Passive on the pet bar."), "a line says to click Passive")
+check(shown(), "the window stays")
+S.macroBlocked = false
+printed = {}
+clickIcon()
+check(skill("Growl").on == false and stanceIs() == "PET_MODE_PASSIVE", "both done")
+check(logHas("Growl off, Passive."), "one line for both")
+printed = {}
+SlashCmdList.PETAUTOCASTSWITCH("status")
+check(logHas("in a dungeon: Growl off, Passive"), "status names the behavior")
+check(logHas("back after the dungeon: Growl on, Defensive"), "status names what goes back")
+-- the X out of the dungeon forgets the behavior too
+leave()
+check(macro() == "/petautocaston Growl\n/petdefensive\n/click PetActionButton9 LeftButton 1\n/click PetActionButton9",
+    "both go back in one click")
+closeButton():Click()
+check(PetAutocastSwitchCharDB.savedStance == nil and next(PetAutocastSwitchCharDB.saved) == nil,
+    "the X: nothing to put back")
+check(stanceIs() == "PET_MODE_PASSIVE", "the pet stays Passive")
+setStance("PET_MODE_DEFENSIVE") -- back by hand
+skill("Growl").on = true
+ns.SetChoice("Growl", nil)
+
+-- 19c. A fight that hides which behavior is on: nothing touched, the click still works, no wrong line.
+enter()
+check(shown(), "window before the fight")
+blocked = {}
+S.combat = true
+S.activeSecret = true
+fire("PLAYER_REGEN_DISABLED")
+fire("PET_BAR_UPDATE")
+advance(1)
+printed = {}
+icon():Click("LeftButton", true)
+icon():Click("LeftButton", false)
+fire("PET_BAR_UPDATE")
+advance(2)
+check(stanceIs() == "PET_MODE_PASSIVE", "the click works in the fight")
+check(#blocked == 0 and not logHas("did not"), "nothing protected touched, no wrong line")
+S.activeSecret = false
+S.combat = false
+fire("PLAYER_REGEN_ENABLED")
+check(not shown() and macro() == nil, "done: gone after the fight")
+
+-- 19d. On a mount the game sets the pet to Passive: no window for that, nothing forgotten or noted wrong.
+leave()
+check(shown(), "Defensive to put back")
+S.mounted = true
+setStance("PET_MODE_PASSIVE")
+fire("PET_BAR_UPDATE")
+advance(1)
+check(not shown(), "on a mount: no window for the behavior")
+check(PetAutocastSwitchCharDB.savedStance == "PET_MODE_DEFENSIVE", "still Defensive to put back")
+S.mounted = false
+fire("PET_BAR_UPDATE")
+advance(1)
+check(shown() and windowSays("Defensive"), "off the mount: offered again")
+clickIcon()
+check(stanceIs() == "PET_MODE_DEFENSIVE" and PetAutocastSwitchCharDB.savedStance == nil, "Defensive again")
+-- inside on a mount: the mount's Passive isn't noted as how it was
+ns.SetStance("PET_MODE_ASSIST")
+S.mounted = true
+setStance("PET_MODE_PASSIVE")
+enter()
+check(not shown(), "inside on a mount: no window")
+S.mounted = false
+setStance("PET_MODE_DEFENSIVE")
+fire("PET_BAR_UPDATE")
+advance(1)
+check(shown() and windowSays("Assist"), "off the mount: Assist offered")
+clickIcon()
+check(stanceIs() == "PET_MODE_ASSIST" and PetAutocastSwitchCharDB.savedStance == "PET_MODE_DEFENSIVE",
+    "Assist now, Defensive noted")
+leave()
+clickIcon()
+check(stanceIs() == "PET_MODE_DEFENSIVE", "Defensive again")
+
+-- 19e. A behavior this pet's bar doesn't have: nothing to do. The click follows where the bar has it.
+S.bar = freshBar()
+table.remove(S.bar, 8) -- no Assist: Defensive is in slot 8, Passive in 9
+fire("PET_BAR_UPDATE")
+advance(1)
+enter()
+check(not shown(), "Assist not on this pet's bar: no window")
+ns.SetStance("PET_MODE_PASSIVE")
+check(macro() == "/petpassive\n/click PetActionButton9 LeftButton 1\n/click PetActionButton9",
+    "the click follows the bar's slot")
+clickIcon()
+leave()
+clickIcon()
+check(stanceIs() == "PET_MODE_DEFENSIVE", "Defensive again")
+S.bar = freshBar()
+fire("PET_BAR_UPDATE")
+advance(1)
+
+-- 19f. The settings: the behavior card with a box for Leave and each behavior; back as before off forgets it.
+local function settingsBox(label)
+    for _, f in ipairs(frames) do
+        if f.template == "UICheckButtonTemplate" and f.shown and rawget(f, "Text") and f.Text.text == label then
+            return f
+        end
+    end
+end
+ns.UI.Show()
+check(settingsBox("Leave") and settingsBox("Assist") and settingsBox("Defensive") and settingsBox("Passive"),
+    "a box for Leave and each behavior")
+check(settingsBox("Passive").checked and not settingsBox("Leave").checked, "Passive checked")
+check(anySays("now Defensive"), "the card says what the pet does now")
+settingsBox("Assist"):Click()
+check(PetAutocastSwitchCharDB.stance == "PET_MODE_ASSIST", "Assist's box picks Assist")
+check(settingsBox("Assist").checked and not settingsBox("Passive").checked, "only Assist checked")
+settingsBox("Leave"):Click()
+check(PetAutocastSwitchCharDB.stance == nil, "Leave: the behavior left alone")
+S.pet = false
+fire("UNIT_PET", "player")
+advance(1)
+check(settingsBox("Assist") and settingsBox("Passive") and anySays("no pet out"), "no pet: the usual three")
+S.pet = true
+fire("UNIT_PET", "player")
+advance(1)
+ns.UI.Toggle()
+ns.SetStance("PET_MODE_PASSIVE")
+enter()
+clickIcon()
+ns.Set("restore", false)
+check(PetAutocastSwitchCharDB.savedStance == nil, "back as before off: Defensive forgotten")
+ns.Set("restore", true)
+leave()
+check(not shown(), "nothing offered after")
+setStance("PET_MODE_DEFENSIVE")
+ns.SetStance(nil)
+
+-- 20. Saved settings with junk in them are cleaned when the addon loads (loaded again here, as after a restart).
+rawset(_G, "PetAutocastSwitchCharDB", { skills = { Growl = "off", Dash = true, [5] = false }, saved = "x",
+    stance = "PET_MODE_PASSIVE", savedStance = "Growl" })
 rawset(_G, "PetAutocastSwitchDB", { raids = false })
 do
     local ns2 = {}
@@ -583,6 +785,7 @@ do
     check(c.skills.Growl == nil and c.skills.Dash == true and c.skills[5] == nil, "only true/false choices kept")
     check(type(c.saved) == "table" and next(c.saved) == nil, "a broken saved table made new")
     check(type(c.icons) == "table", "the icons table made")
+    check(c.stance == "PET_MODE_PASSIVE" and c.savedStance == nil, "a behavior kept, junk in its place dropped")
     check(PetAutocastSwitchDB.raids == false and PetAutocastSwitchDB.enabled == true, "kept settings, defaults added")
 end
 

@@ -72,21 +72,23 @@ local function ShowTooltip(owner, drag)
     local db = ns.db
     GameTooltip:SetOwner(owner, "ANCHOR_LEFT")
     GameTooltip:SetText(ns.NAME, 0.67, 0.83, 0.45, 1)
-    GameTooltip:AddLine("Your pet's skills in dungeons", 0.8, 0.8, 0.8, true)
+    GameTooltip:AddLine("Your pet's skills and behavior in dungeons", 0.8, 0.8, 0.8, true)
     GameTooltip:AddLine(" ")
     if db.enabled then
         GameTooltip:AddDoubleLine("Addon", "on", 0.85, 0.85, 0.85, 0.35, 0.84, 0.35)
     else
         GameTooltip:AddDoubleLine("Addon", "off", 0.85, 0.85, 0.85, 1, 0.36, 0.36)
     end
-    local chosen = {}
-    for name, v in pairs(ns.cdb.skills) do chosen[#chosen + 1] = { name = name, to = v } end
-    table.sort(chosen, function(a, b) return a.name < b.name end)
+    local chosen = ns.ChosenList()
     for _, it in ipairs(chosen) do
-        GameTooltip:AddDoubleLine(it.name, it.to and "on in a dungeon" or "off in a dungeon", 0.85, 0.85, 0.85,
-            it.to and 0.35 or 1, it.to and 0.84 or 0.36, it.to and 0.35 or 0.36)
+        if it.stance then
+            GameTooltip:AddDoubleLine("Behavior", it.name .. " in a dungeon", 0.85, 0.85, 0.85, 1, 1, 1)
+        else
+            GameTooltip:AddDoubleLine(it.name, it.to and "on in a dungeon" or "off in a dungeon", 0.85, 0.85, 0.85,
+                it.to and 0.35 or 1, it.to and 0.84 or 0.36, it.to and 0.35 or 0.36)
+        end
     end
-    if #chosen == 0 then GameTooltip:AddLine("No skill chosen yet", 0.55, 0.55, 0.55) end
+    if #chosen == 0 then GameTooltip:AddLine("Nothing chosen yet", 0.55, 0.55, 0.55) end
     local l = ns.Plan() or ns.List()
     if #l > 0 then
         GameTooltip:AddLine((l[1].back and "To put back now: " or "To switch now: ") .. ns.ListText(l), 1, 1, 1, true)
