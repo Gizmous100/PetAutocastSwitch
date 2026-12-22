@@ -10,6 +10,9 @@ Type `/petauto` in game, or click the minimap button.
 
 ## Install
 
+**From CurseForge:** install it with the CurseForge app. Pick your *WoW Forever* installation first.
+
+**From GitHub:**
 1. Download the latest release zip (or *Code → Download ZIP*).
 2. Put the folder into `World of Warcraft\_forever_\Interface\AddOns\`.
 3. Make sure the folder is named exactly **`PetAutocastSwitch`**. *Download ZIP* names it `PetAutocastSwitch-main`, so rename it.
@@ -70,11 +73,11 @@ Options, Key Bindings, AddOns, *Pet Autocast Switch*: **Switch the pet's skills 
 
 ## Releases
 
-A tag such as `v1.3.0` builds the zip and publishes it as a GitHub release (`.github/workflows/release.yml`, with the BigWigs packager). The tag must match `## Version:` in `PetAutocastSwitch.toc`, and `CHANGELOG.md` needs a `## 1.3.0` section. The zip also goes to CurseForge as a WoW Forever file, once the `.toc` has the CurseForge project's ID and the repository has a `CF_API_TOKEN` secret. Until then the workflow warns that the release goes to GitHub only.
+A tag such as `v1.3.0` builds the zip and publishes it as a GitHub release (`.github/workflows/release.yml`, with the BigWigs packager). The tag must match `## Version:` in `PetAutocastSwitch.toc`, and `CHANGELOG.md` needs a `## 1.3.0` section. The zip also goes to CurseForge (project 1894128) as a WoW Forever file, because the `.toc` has the project's ID (`## X-Curse-Project-ID:`) and the repository has a `CF_API_TOKEN` secret. Without either, the workflow warns that the release goes to GitHub only.
 
 *Actions → Release → Run workflow* only builds the zip, as a downloadable artifact, without publishing anything.
 
-### Setting up CurseForge (once)
+### Setting up CurseForge (once, done for 1.3.1)
 
 1. **Make the project.** In the CurseForge author console, create a World of Warcraft addon project named *Pet Autocast Switch*. For the description, paste in `.github/curseforge-description.html`. The logo is `.github/logo.png` and the license is MIT. CurseForge reviews a new project before anyone else can see it.
 2. **Give the workflow a token.** It needs a CurseForge API token, made in the author console under your account's API tokens. One token works for all your projects, so the one you use for other addons will do. In this repository, add it under *Settings → Secrets and variables → Actions* as a secret named `CF_API_TOKEN` (or run `gh secret set CF_API_TOKEN -R Gizmous100/PetAutocastSwitch` and paste it in).
