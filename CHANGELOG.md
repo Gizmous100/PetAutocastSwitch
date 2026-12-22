@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Raids have their own choices too, on a Raids tab (`/petauto preview raid` in the chat). They start as your dungeon choices were, so nothing changes in raids until you change them there. If "In raids too" was off, they start empty. That option and `/petauto raids` are gone: an empty Raids tab means the addon does nothing in raids.
+
 ## 1.1.0
 
 - Battlegrounds and arenas, with their own choices: the behavior and each skill, set apart from the dungeon ones. The settings have a tab for each (Dungeons, Battlegrounds & arenas), and Preview shows the tab you are on (`/petauto preview bg` in the chat). After a battleground or an arena, the window offers to put the pet back as it was, as after a dungeon.

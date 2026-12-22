@@ -1,7 +1,7 @@
 -- Pet Autocast Switch: the settings window (/petauto, the minimap button). It looks like Rep Reminder's and Track By
 -- Target's: a dark field with a thin edge, section titles, each group of options in a card with a stripe; here in
--- the hunter's green. Two tabs choose whose choices are shown: dungeons, or battlegrounds and arenas. The behavior
--- card comes first; the skills card grows with the skills shown, and the options below it move down.
+-- the hunter's green. Three tabs choose whose choices are shown: dungeons, raids, or battlegrounds and arenas. The
+-- behavior card comes first; the skills card grows with the skills shown, and the options below it move down.
 local _, ns = ...
 
 local UI = {}
@@ -15,7 +15,7 @@ local ROW = 28
 local frame, statusFS, lower, skillsBg, skillsStripe, emptyFS
 local behavior, behaviorName -- the behavior card and its first line
 local sectionTitle -- "IN A DUNGEON" or "IN BATTLEGROUNDS AND ARENAS"
-local profile = "dungeon" -- the tab shown: "dungeon" or "pvp"
+local profile = "dungeon" -- the tab shown: "dungeon", "raid" or "pvp"
 local tabs = {} -- { button, key }
 local skillsTop -- where the skills card starts, from the window's top
 local checks = {} -- every check box: { cb, fs, get, text } (text: a function when the label changes)
@@ -28,13 +28,18 @@ local PET_ICON = "Interface\\Icons\\Ability_Hunter_BeastTaming"
 -- The tabs. where: how the tooltips name the place.
 local PROFILES = {
     { key = "dungeon", label = "Dungeons", width = 100, title = "IN A DUNGEON", where = "In a dungeon",
-        tip = "What your pet does in dungeons, and in raids with \"In raids too\" on." },
+        tip = "What your pet does in dungeons." },
+    { key = "raid", label = "Raids", width = 80, title = "IN A RAID", where = "In a raid",
+        tip = "What your pet does in raids. These are their own choices: the dungeon ones don't count there." },
     { key = "pvp", label = "Battlegrounds & arenas", width = 180, title = "IN BATTLEGROUNDS AND ARENAS",
         where = "In battlegrounds", tip = "What your pet does in battlegrounds and arenas. These are their own "
             .. "choices: the dungeon ones don't count there." },
 }
 local function Where()
-    return profile == "pvp" and PROFILES[2].where or PROFILES[1].where
+    for _, p in ipairs(PROFILES) do
+        if p.key == profile then return p.where end
+    end
+    return PROFILES[1].where
 end
 
 -- What each behavior does, for its box's tooltip (%s: the place).
@@ -320,14 +325,10 @@ local function BuildLower()
     MakeCheck(lower, 28, y, "Addon on", { "Addon on", "Off: no window, and the key does nothing." },
         function() return ns.db.enabled end, function(v) ns.SetEnabled(v) end)
     y = y + ROW
-    MakeCheck(lower, 28, y, "In raids too", { "In raids too", "The dungeons' choices in raids too. Off: dungeons "
-        .. "only." },
-        function() return ns.db.raids end, function(v) ns.Set("raids", v) end)
-    y = y + ROW
     MakeCheck(lower, 28, y, "Back as before when you leave",
         { "Back as before", "Before it switches the behavior or a skill, the addon notes how it was. When you leave "
-            .. "(a dungeon, a battleground or an arena) the window offers to put it back (one click again). The X "
-            .. "there keeps your pet as it is." },
+            .. "(a dungeon, a raid, a battleground or an arena) the window offers to put it back (one click again). "
+            .. "The X there keeps your pet as it is." },
         function() return ns.db.restore end, function(v) ns.Set("restore", v) end)
     y = y + ROW
     MakeCheck(lower, 28, y, "Sound with the window", { "Sound", "The raid warning sound when the window comes up." },
@@ -354,8 +355,8 @@ local function BuildLower()
     foot:SetText("|cffffffff/petauto help|r: all chat commands")
     local previewBtn = MakeButton(lower, "Preview", 90, function() ns.Preview(profile) end)
     previewBtn:SetPoint("TOPRIGHT", -16, -(y - 4))
-    TipScripts(previewBtn, "Preview", "Shows the window now as in a dungeon (or a battleground, on that tab). Its "
-        .. "icon really switches them; then the window offers to put them back. Click again to hide it.")
+    TipScripts(previewBtn, "Preview", "Shows the window now as in a dungeon (or a raid, a battleground: the tab "
+        .. "shown). Its icon really switches them; then the window offers to put them back. Click again to hide it.")
     local resetBtn = MakeButton(lower, "Window to the middle", 170, function() ns.ResetPosition() end)
     resetBtn:SetPoint("RIGHT", previewBtn, "LEFT", -8, 0)
     TipScripts(resetBtn, "Window to the middle", "Puts the window back in the middle of the screen. You can drag it "
@@ -388,7 +389,7 @@ local function Create()
     local sub = f:CreateFontString(nil, "OVERLAY")
     sub:SetFontObject(FONT.Small())
     sub:SetPoint("BOTTOMLEFT", title, "BOTTOMRIGHT", 10, 2)
-    sub:SetText("your pet in dungeons and battlegrounds")
+    sub:SetText("your pet in dungeons, raids and battlegrounds")
     local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
     close:SetPoint("TOPRIGHT", -2, -2)
 
@@ -407,8 +408,8 @@ local function Create()
     y = y + 46
 
     y, sectionTitle = Section(f, y, PROFILES[1].title, "How your pet should act there, and what each of its skills "
-        .. "should do. Dungeons and battlegrounds (arenas too) each have their own. The game lets only you switch "
-        .. "them, not an addon: a window comes up, and one click on its icon (or your key) switches them all.")
+        .. "should do. Dungeons, raids and battlegrounds (arenas too) each have their own. The game lets only you "
+        .. "switch them, not an addon: a window comes up, and one click on its icon (or your key) switches them all.")
     local x = 16
     for _, p in ipairs(PROFILES) do
         local b = MakeButton(f, p.label, p.width, function()

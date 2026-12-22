@@ -297,8 +297,8 @@ check(icon() ~= nil and icon().template == "SecureActionButtonTemplate", "the ic
 check(_G["PetAutocastSwitchMinimapButton"] ~= nil, "minimap button made")
 check(BINDING_HEADER_PETAUTOCASTSWITCH == "Pet Autocast Switch", "the key's header")
 check(_G["BINDING_NAME_CLICK PetAutocastSwitchButton:LeftButton"] ~= nil, "the key's name")
-check(PetAutocastSwitchDB.enabled == true and PetAutocastSwitchDB.raids == true and PetAutocastSwitchDB.restore == true,
-    "defaults: on, raids, back as before")
+check(PetAutocastSwitchDB.enabled == true and PetAutocastSwitchDB.restore == true and PetAutocastSwitchDB.raids == nil,
+    "defaults: on, back as before (raids have their own choices: no setting for them)")
 
 -- 1. Outside, nothing chosen: nothing.
 fire("PLAYER_ENTERING_WORLD", true, false)
@@ -386,13 +386,14 @@ check(not shown(), "not offered again")
 -- put them back by hand, as before
 skill("Growl").on, skill("Dash").on = true, false
 
--- 8. Raids: only with the setting on. Battlegrounds have their own choices (none yet).
-ns.Set("raids", false)
+-- 8. Raids and battlegrounds have their own choices (none yet): the dungeon ones don't count there.
 enter("raid", "Molten Core")
-check(not shown(), "no window in a raid with raids off")
-ns.Set("raids", true)
-check(shown(), "window in a raid with raids on")
-check(windowSays("In a raid, switch"), "header: in a raid")
+check(not shown(), "no window in a raid: nothing chosen for it")
+ns.SetChoice("Bite", false, "raid")
+check(shown() and windowSays("In a raid, switch"), "a raid's own choice: the window")
+check(macro() == "/petautocastoff Bite", "only the raid's choice")
+ns.SetChoice("Bite", nil, "raid")
+check(not shown(), "none again: no window")
 S.inside, S.kind = true, "pvp"
 fire("PLAYER_ENTERING_WORLD", false, false)
 advance(3)
@@ -566,9 +567,6 @@ SlashCmdList.PETAUTOCASTSWITCH("off")
 check(PetAutocastSwitchDB.enabled == false, "/petauto off")
 SlashCmdList.PETAUTOCASTSWITCH("on")
 check(PetAutocastSwitchDB.enabled == true, "/petauto on")
-SlashCmdList.PETAUTOCASTSWITCH("raids")
-check(PetAutocastSwitchDB.raids == false, "/petauto raids")
-SlashCmdList.PETAUTOCASTSWITCH("raids")
 SlashCmdList.PETAUTOCASTSWITCH("minimap")
 check(PetAutocastSwitchDB.minimapHide == true, "/petauto minimap hides it")
 SlashCmdList.PETAUTOCASTSWITCH("minimap")
@@ -864,11 +862,47 @@ ns.SetStance(nil)
 ns.SetChoice("Dash", nil, "pvp")
 ns.SetStance(nil, "pvp")
 
--- 21. Saved settings with junk in them are cleaned when the addon loads (loaded again here, as after a restart).
-rawset(_G, "PetAutocastSwitchCharDB", { skills = { Growl = "off", Dash = true, [5] = false }, saved = "x",
-    stance = "PET_MODE_PASSIVE", savedStance = "Growl", pvpSkills = { Bite = 1, Claw = false }, pvpStance = 3 })
-rawset(_G, "PetAutocastSwitchDB", { raids = false })
-do
+-- 20c. Raids: their own choices too, on their own tab.
+ns.SetChoice("Growl", false)
+ns.SetStance("PET_MODE_PASSIVE", "raid")
+check(c.raidStance == "PET_MODE_PASSIVE" and c.stance == nil and next(c.raidSkills) == nil, "the raid's kept apart")
+enter("raid", "Molten Core")
+check(shown() and windowSays("In a raid, switch"), "window in a raid")
+check(macro() == stanceMacro("/petpassive", 10), "the raid's choices only")
+clickIcon()
+check(stanceIs() == "PET_MODE_PASSIVE" and skill("Growl").on, "Passive; Growl untouched")
+leave()
+clickIcon()
+check(stanceIs() == "PET_MODE_DEFENSIVE" and c.savedStance == nil, "back as before after the raid")
+ns.UI.Show()
+button("Raids"):Click()
+check(anySays("IN A RAID") and settingsBox("Passive").checked, "the Raids tab shows the raid's choices")
+settingsBox("Leave"):Click()
+check(c.raidStance == nil, "Leave there: the raid's behavior left alone")
+button("Dungeons"):Click()
+check(anySays("IN A DUNGEON") and settingsBox("Leave").checked, "the Dungeons tab: still Leave")
+ns.UI.Toggle()
+enter("raid", "Molten Core")
+ns.UI.Show()
+check(anySays("IN A RAID"), "in a raid it opens on that tab")
+ns.UI.Toggle()
+leave()
+ns.SetChoice("Bite", false, "raid")
+printed = {}
+SlashCmdList.PETAUTOCASTSWITCH("status")
+check(logHas("in a dungeon: Growl off.") and logHas("in a raid: Bite off."), "status: each place's choices")
+SlashCmdList.PETAUTOCASTSWITCH("preview raid")
+check(shown() and windowSays("Preview: in a raid, switch") and macro() == "/petautocastoff Bite",
+    "/petauto preview raid")
+SlashCmdList.PETAUTOCASTSWITCH("preview raid")
+check(not shown(), "again: hidden")
+ns.SetChoice("Bite", nil, "raid")
+ns.SetChoice("Growl", nil)
+
+-- The addon loaded again, as after a restart, with these saved settings.
+local function reload(charDB, accountDB)
+    rawset(_G, "PetAutocastSwitchCharDB", charDB)
+    rawset(_G, "PetAutocastSwitchDB", accountDB)
     local ns2 = {}
     local toc = assert(openFile(addonDir .. "/PetAutocastSwitch.toc", "r"))
     for line in toc:lines() do
@@ -877,13 +911,30 @@ do
     end
     toc:close()
     fire("ADDON_LOADED", "PetAutocastSwitch")
-    local c = PetAutocastSwitchCharDB
+    return PetAutocastSwitchCharDB
+end
+
+-- 21. Saved settings with junk in them are cleaned when the addon loads.
+do
+    local c = reload({ skills = { Growl = "off", Dash = true, [5] = false }, saved = "x", stance = "PET_MODE_PASSIVE",
+        savedStance = "Growl", pvpSkills = { Bite = 1, Claw = false }, pvpStance = 3 }, { raids = false })
     check(c.skills.Growl == nil and c.skills.Dash == true and c.skills[5] == nil, "only true/false choices kept")
     check(type(c.saved) == "table" and next(c.saved) == nil, "a broken saved table made new")
     check(type(c.icons) == "table", "the icons table made")
     check(c.stance == "PET_MODE_PASSIVE" and c.savedStance == nil, "a behavior kept, junk in its place dropped")
     check(c.pvpSkills.Bite == nil and c.pvpSkills.Claw == false and c.pvpStance == nil, "the battlegrounds' too")
-    check(PetAutocastSwitchDB.raids == false and PetAutocastSwitchDB.enabled == true, "kept settings, defaults added")
+    check(PetAutocastSwitchDB.enabled == true, "defaults added")
+    check(type(c.raidSkills) == "table" and next(c.raidSkills) == nil and c.raidStance == nil,
+        "raids were off before: the raid's choices start empty")
+end
+
+-- 21b. From before raids had their own choices: they start as the dungeon's were (raids counted then), once.
+do
+    local c = reload({ skills = { Growl = false }, stance = "PET_MODE_PASSIVE" }, {})
+    check(c.raidSkills.Growl == false and c.raidStance == "PET_MODE_PASSIVE", "the raid's start as the dungeon's")
+    check(c.skills.Growl == false and c.stance == "PET_MODE_PASSIVE", "the dungeon's kept")
+    c = reload({ skills = { Growl = false }, stance = "PET_MODE_PASSIVE", raidSkills = {} }, {})
+    check(next(c.raidSkills) == nil and c.raidStance == nil, "not again once the raid's are there")
 end
 
 realPrint(("%d checks, %d failed"):format(checks, failures))

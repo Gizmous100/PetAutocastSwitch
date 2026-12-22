@@ -72,7 +72,7 @@ local function ShowTooltip(owner, drag)
     local db = ns.db
     GameTooltip:SetOwner(owner, "ANCHOR_LEFT")
     GameTooltip:SetText(ns.NAME, 0.67, 0.83, 0.45, 1)
-    GameTooltip:AddLine("Your pet's skills and behavior in dungeons and battlegrounds", 0.8, 0.8, 0.8, true)
+    GameTooltip:AddLine("Your pet's skills and behavior in dungeons, raids and battlegrounds", 0.8, 0.8, 0.8, true)
     GameTooltip:AddLine(" ")
     if db.enabled then
         GameTooltip:AddDoubleLine("Addon", "on", 0.85, 0.85, 0.85, 0.35, 0.84, 0.35)
@@ -80,7 +80,7 @@ local function ShowTooltip(owner, drag)
         GameTooltip:AddDoubleLine("Addon", "off", 0.85, 0.85, 0.85, 1, 0.36, 0.36)
     end
     local any = false
-    for _, place in ipairs({ { "dungeon", "in a dungeon" }, { "pvp", "in battlegrounds" } }) do
+    for _, place in ipairs({ { "dungeon", "in a dungeon" }, { "raid", "in a raid" }, { "pvp", "in battlegrounds" } }) do
         for _, it in ipairs(ns.ChosenList(place[1])) do
             any = true
             if it.stance then
