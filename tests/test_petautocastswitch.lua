@@ -899,6 +899,39 @@ check(not shown(), "again: hidden")
 ns.SetChoice("Bite", nil, "raid")
 ns.SetChoice("Growl", nil)
 
+-- 20d. Scenarios: their own choices too, on their own tab. They start empty: the dungeon's don't count there.
+check(type(c.scenarioSkills) == "table" and next(c.scenarioSkills) == nil and c.scenarioStance == nil,
+    "the scenario's start empty")
+ns.SetChoice("Growl", false)
+enter("scenario", "Brewfest")
+check(not shown(), "nothing chosen for scenarios: no window")
+ns.SetStance("PET_MODE_ASSIST", "scenario")
+check(shown() and windowSays("In a scenario, switch"), "window in a scenario")
+check(macro() == stanceMacro("/petassist", 8), "the scenario's choices only")
+clickIcon()
+check(stanceIs() == "PET_MODE_ASSIST" and skill("Growl").on, "Assist; Growl untouched")
+leave()
+check(shown() and windowSays("Outside again"), "back as before offered after it")
+clickIcon()
+check(stanceIs() == "PET_MODE_DEFENSIVE", "Defensive again")
+ns.UI.Show()
+button("Scenarios"):Click()
+check(anySays("IN A SCENARIO") and settingsBox("Assist").checked, "the Scenarios tab shows its choices")
+button("Preview"):Click()
+check(shown() and windowSays("Preview: in a scenario, switch"), "its Preview")
+button("Preview"):Click()
+check(not shown(), "again: hidden")
+ns.UI.Toggle()
+printed = {}
+SlashCmdList.PETAUTOCASTSWITCH("status")
+check(logHas("in a scenario: Assist."), "status: the scenario's choices")
+SlashCmdList.PETAUTOCASTSWITCH("preview scenario")
+check(shown() and windowSays("Preview: in a scenario"), "/petauto preview scenario")
+SlashCmdList.PETAUTOCASTSWITCH("preview scenario")
+check(not shown(), "again: hidden")
+ns.SetStance(nil, "scenario")
+ns.SetChoice("Growl", nil)
+
 -- The addon loaded again, as after a restart, with these saved settings.
 local function reload(charDB, accountDB)
     rawset(_G, "PetAutocastSwitchCharDB", charDB)
@@ -917,12 +950,15 @@ end
 -- 21. Saved settings with junk in them are cleaned when the addon loads.
 do
     local c = reload({ skills = { Growl = "off", Dash = true, [5] = false }, saved = "x", stance = "PET_MODE_PASSIVE",
-        savedStance = "Growl", pvpSkills = { Bite = 1, Claw = false }, pvpStance = 3 }, { raids = false })
+        savedStance = "Growl", pvpSkills = { Bite = 1, Claw = false }, pvpStance = 3,
+        scenarioSkills = { Bite = "x", Dash = true }, scenarioStance = "PET_MODE_ASSIST" }, { raids = false })
     check(c.skills.Growl == nil and c.skills.Dash == true and c.skills[5] == nil, "only true/false choices kept")
     check(type(c.saved) == "table" and next(c.saved) == nil, "a broken saved table made new")
     check(type(c.icons) == "table", "the icons table made")
     check(c.stance == "PET_MODE_PASSIVE" and c.savedStance == nil, "a behavior kept, junk in its place dropped")
     check(c.pvpSkills.Bite == nil and c.pvpSkills.Claw == false and c.pvpStance == nil, "the battlegrounds' too")
+    check(c.scenarioSkills.Bite == nil and c.scenarioSkills.Dash == true and c.scenarioStance == "PET_MODE_ASSIST",
+        "the scenarios' too")
     check(PetAutocastSwitchDB.enabled == true, "defaults added")
     check(type(c.raidSkills) == "table" and next(c.raidSkills) == nil and c.raidStance == nil,
         "raids were off before: the raid's choices start empty")

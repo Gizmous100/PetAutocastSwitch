@@ -2,7 +2,7 @@
 
 # Pet Autocast Switch
 
-A World of Warcraft addon (WoW Forever). In a dungeon, it switches the pet skills you choose to cast by themselves or not: Growl off, for example, so your pet doesn't pull threat from the tank. It can set the pet's behavior too: Passive, Defensive or Assist. Raids, and battlegrounds with arenas, have their own choices: Assist in battlegrounds and Passive in dungeons, for example. After you leave, it puts them back as they were.
+A World of Warcraft addon (WoW Forever). In a dungeon, it switches the pet skills you choose to cast by themselves or not: Growl off, for example, so your pet doesn't pull threat from the tank. It can set the pet's behavior too: Passive, Defensive or Assist. Raids, scenarios, and battlegrounds with arenas, have their own choices: Assist in battlegrounds and Passive in dungeons, for example. After you leave, it puts them back as they were.
 
 The game lets only you switch these, with a click or a key. An addon can't do it on its own (Midnight's rules, which WoW Forever has). So when something needs switching, a window comes up in the middle of the screen. **One click on its icon switches everything on the list.** You can bind a key to that icon too.
 
@@ -23,9 +23,9 @@ Type `/petauto` in game, or click the minimap button.
 4. Enter a dungeon. If the behavior or a skill isn't as you chose, the window lists it, for example *Behavior: Passive* and *Growl: off*. Click the icon in the window. The window goes away once they are switched, and a line in the chat says what changed.
 5. Leave the dungeon. The window offers to put them back as they were. Click the icon again.
 
-The **Raids** and **Battlegrounds & arenas** tabs work the same way, each with its own choices. The dungeon choices don't count in raids or battlegrounds, and theirs don't count in dungeons.
+The **Raids**, **Scenarios** and **Battlegrounds & arenas** tabs work the same way, each with its own choices. The dungeon choices don't count in raids, scenarios or battlegrounds, and theirs don't count in dungeons.
 
-**Preview** in the settings shows the window right away, as in a dungeon (or a raid or a battleground, on those tabs). Its icon really switches them, and after that the window offers to put them back.
+**Preview** in the settings shows the window right away, as in a dungeon (or a raid, a scenario or a battleground, on those tabs). Its icon really switches them, and after that the window offers to put them back.
 
 ## The key
 
@@ -33,22 +33,22 @@ Options, Key Bindings, AddOns, *Pet Autocast Switch*: **Switch the pet's skills 
 
 ## Settings
 
-- **Three tabs:** Dungeons, Raids, and Battlegrounds & arenas. Each has its own behavior and skills. In a raid or a battleground the settings open on its tab.
+- **Four tabs:** Dungeons, Raids, Scenarios, and Battlegrounds & arenas. Each has its own behavior and skills. In a raid, a scenario or a battleground the settings open on its tab.
 - **Behavior:** Leave, or the behavior the pet should have there. The choices are the ones on your pet's bar (Assist, Defensive and Passive with no pet out).
 - **Skills:** Leave, On or Off for each skill of the pet that is out. A skill you chose for another pet stays on the list (*not on this pet*). Choices are kept per character.
 - **Addon on:** off means no window, and the key does nothing.
-- **Back as before when you leave:** before it switches the behavior or a skill, the addon notes how it was. When you leave a dungeon, a raid, a battleground or an arena, the window offers to put it back.
+- **Back as before when you leave:** before it switches the behavior or a skill, the addon notes how it was. When you leave a dungeon, a raid, a scenario, a battleground or an arena, the window offers to put it back.
 - **Sound with the window** (the raid warning sound).
 - **Minimap button.** Left-click: the settings. Right-click: the addon off, and again back on. Drag: move it round the map. It is also in the game's addon menu.
 - **Window to the middle** puts the window back. You can drag it anywhere.
 
 ## How it works
 
-- **It checks** when you enter or leave a dungeon, a raid, a battleground or an arena, when you call or change your pet, and when its bar changes. A pet that comes later gets the window then.
+- **It checks** when you enter or leave a dungeon, a raid, a scenario, a battleground or an arena, when you call or change your pet, and when its bar changes. A pet that comes later gets the window then.
 - **The icon runs the game's own commands**, `/petautocaston` and `/petautocastoff`, one line per skill. For the behavior it runs its command (`/petpassive`, `/petdefensive`, `/petassist`) and clicks the pet bar's own button for it, because on WoW Forever `/petdefensive` does nothing. Each line sets a state (not a toggle), so a second click does no harm.
 - **On a mount** the game sets the pet to Passive. The addon leaves the behavior alone until you are off the mount.
 - **The X** inside closes the window until you enter again, or until the list changes (another pet). Outside, the X keeps the pet as it is now: nothing is put back.
-- **How it was outside is kept** until it is back. If you go into a second dungeon, a raid or a battleground before putting it back, the addon still remembers how it was outside.
+- **How it was outside is kept** until it is back. If you go into a second dungeon, a raid, a scenario or a battleground before putting it back, the addon still remembers how it was outside.
 - **In a fight** the game doesn't let addons change the window or what its icon does. The window fades but still works. Changes wait until the fight is over.
 - **Any pet**, not only a hunter's: a warlock's demon too. Only the skills that can cast by themselves are listed, and the behaviors on its bar.
 
@@ -56,7 +56,7 @@ Options, Key Bindings, AddOns, *Pet Autocast Switch*: **Switch the pet's skills 
 
 - `/petauto`: the settings.
 - `/petauto preview`: the window as in a dungeon now (again to hide it).
-- `/petauto preview raid` | `bg`: the same, as in a raid or a battleground.
+- `/petauto preview raid` | `scenario` | `bg`: the same, as in a raid, a scenario or a battleground.
 - `/petauto on` | `off`: the addon on or off.
 - `/petauto back`: put the pet back as it was when you leave, or not.
 - `/petauto sound`: the sound on or off.

@@ -1,5 +1,6 @@
 -- Pet Autocast Switch: in a dungeon, sets the pet skills you choose to cast by themselves or not (Growl off, for one),
--- and the pet's behavior (Passive, Defensive, Assist). Raids, and battlegrounds with arenas, have their own choices.
+-- and the pet's behavior (Passive, Defensive, Assist). Raids, scenarios, and battlegrounds with arenas, have their
+-- own choices.
 -- After you leave, it puts them back as they were. The game lets
 -- only the player switch them, with a click or a key; an addon can't do it on its own (Midnight's rules, which WoW
 -- Forever has). So a window comes up in the middle of the screen, and one click on its icon switches them all. A key
@@ -38,9 +39,9 @@ local DEFAULTS = { enabled = true, restore = true, sound = true, minimapHide = f
 -- saved: [skill name] = how it was before the addon switched it in a dungeon (true: on), until it is back so.
 -- icons: [skill name] = its icon, for the settings when the pet with it isn't out.
 -- stance: the behavior in a dungeon (a token: PET_MODE_PASSIVE), nil to leave it. savedStance: the one before.
--- raidSkills, raidStance: the same for raids; pvpSkills, pvpStance: for battlegrounds and arenas. saved and savedStance
--- are for all of them: how it was outside.
-local db, cdb = DEFAULTS, { skills = {}, raidSkills = {}, pvpSkills = {}, saved = {}, icons = {} } -- once loaded
+-- raidSkills, raidStance: the same for raids; scenarioSkills, scenarioStance: for scenarios; pvpSkills, pvpStance: for
+-- battlegrounds and arenas. saved and savedStance are for all of them: how it was outside.
+local db, cdb = DEFAULTS, { skills = {}, raidSkills = {}, scenarioSkills = {}, pvpSkills = {}, saved = {}, icons = {} }
 
 local frame, button, header, hint
 local lines = {}         -- the window's rows: one font string per skill
@@ -49,7 +50,7 @@ local lastSkills = {}    -- the pet's skills as last read (in a fight the game m
 local lastStances = {}   -- the behaviors on the pet's bar as last read: { token, label, icon, slot }
 local stanceNow          -- the behavior the pet has, as last read (nil: none, or no pet)
 local pending = false    -- a change waits for the end of the fight
-local preview = false    -- the settings' Preview: the window as in a "dungeon", a "raid" or a battleground ("pvp")
+local preview = false    -- the settings' Preview: the window as in one of the PLACES ("dungeon", "pvp"...)
 local closedKey          -- the list closed with the X in a dungeon: not shown again until it changes or you come in
 local shownKey           -- the list the window showed last (a new one comes with the sound)
 local hinted = false     -- the "choose the skills" chat line: once a session
@@ -79,10 +80,24 @@ local function call(fn, ...)
     return passed(pcall(fn, ...))
 end
 
--- Which choices count where: dungeons, raids, or battlegrounds and arenas.
-local PROFILE_OF = { party = "dungeon", raid = "raid", pvp = "pvp", arena = "pvp" }
+-- The places with their own choices, in the settings' order. skills, stance: their keys in the saved table. where:
+-- for the chat. kinds: what the game calls the places (IsInInstance) that count as this one.
+local PLACES = {
+    { key = "dungeon", skills = "skills", stance = "stance", where = "in a dungeon", kinds = { "party" } },
+    { key = "raid", skills = "raidSkills", stance = "raidStance", where = "in a raid", kinds = { "raid" } },
+    { key = "scenario", skills = "scenarioSkills", stance = "scenarioStance", where = "in a scenario",
+        kinds = { "scenario" } },
+    { key = "pvp", skills = "pvpSkills", stance = "pvpStance", where = "in a battleground", all = "in battlegrounds "
+        .. "and arenas", kinds = { "pvp", "arena" } },
+}
+local PLACE, PROFILE_OF = {}, {}
+for _, p in ipairs(PLACES) do
+    PLACE[p.key] = p
+    for _, kind in ipairs(p.kinds) do PROFILE_OF[kind] = p.key end
+end
+ns.PLACES = PLACES
 
--- "party", "raid", "pvp" (a battleground) or "arena" while you are in one, and its name. nil elsewhere.
+-- "party", "raid", "scenario", "pvp" (a battleground) or "arena" while you are in one, and its name. nil elsewhere.
 local function placeHere()
     local inside, kind = call(IsInInstance)
     if not (plain(inside) and plain(kind)) or not inside or not PROFILE_OF[kind] then return nil end
@@ -91,18 +106,17 @@ local function placeHere()
 end
 ns.PlaceHere = placeHere
 
--- "dungeon", "raid" or "pvp": whose choices count here. nil outside.
+-- "dungeon", "raid", "scenario" or "pvp": whose choices count here. nil outside.
 local function profileHere()
     local kind = placeHere()
     return kind and PROFILE_OF[kind] or nil
 end
 ns.ProfileHere = profileHere
 
--- The choices for "dungeon", "raid" or "pvp": the skills' table and the behavior.
+-- The choices for one of the PLACES (the dungeon's when nil): the skills' table and the behavior.
 local function choices(profile)
-    if profile == "pvp" then return cdb.pvpSkills, cdb.pvpStance end
-    if profile == "raid" then return cdb.raidSkills, cdb.raidStance end
-    return cdb.skills, cdb.stance
+    local p = PLACE[profile] or PLACE.dungeon
+    return cdb[p.skills], cdb[p.stance]
 end
 
 local function hasPet()
@@ -472,16 +486,14 @@ local function hintText()
         or "Click the icon. Drag to move. A key can do it too: Key Bindings.")
 end
 
-local HEADERS = { party = "In a dungeon, switch", raid = "In a raid, switch", pvp = "In a battleground, switch",
-    arena = "In an arena, switch" }
-local PREVIEW_HEADERS = { dungeon = "Preview: in a dungeon, switch", raid = "Preview: in a raid, switch",
-    pvp = "Preview: in a battleground, switch" }
+local HEADERS = { party = "In a dungeon, switch", raid = "In a raid, switch", scenario = "In a scenario, switch",
+    pvp = "In a battleground, switch", arena = "In an arena, switch" }
 
 -- Out of combat only: the rows for the list.
 local function layout(l)
     local kind = placeHere()
     if preview then
-        header:SetText(PREVIEW_HEADERS[preview] or PREVIEW_HEADERS.dungeon)
+        header:SetText("Preview: " .. (PLACE[preview] or PLACE.dungeon).where .. ", switch")
     elseif l[1].back then
         header:SetText("Outside again: back as before")
     else
@@ -593,7 +605,7 @@ function ns.IsPreview()
 end
 
 -- For the settings: the pet's skills now, then the others with a choice. { name, icon, now (nil: not on the pet
--- that is out), choice (true on, false off, nil leave it) }. profile: "dungeon" (the default), "raid" or "pvp".
+-- that is out), choice (true on, false off, nil leave it) }. profile: one of the PLACES (nil: the dungeon's).
 function ns.SkillRows(profile)
     local chosen = choices(profile)
     local out, seen = {}, {}
@@ -612,7 +624,7 @@ function ns.SkillRows(profile)
     return out
 end
 
--- A skill's choice for dungeons (or "raid", or "pvp": battlegrounds and arenas): true on, false off, nil leave it.
+-- A skill's choice for dungeons (or another of the PLACES): true on, false off, nil leave it alone.
 function ns.SetChoice(name, value, profile)
     if type(name) ~= "string" then return end
     if value ~= nil then value = value and true or false end
@@ -620,16 +632,10 @@ function ns.SetChoice(name, value, profile)
     refresh()
 end
 
--- The behavior for dungeons (or "raid", "pvp"): a token (PET_MODE_PASSIVE), or nil to leave it alone.
+-- The behavior for dungeons (or another of the PLACES): a token (PET_MODE_PASSIVE), or nil to leave it alone.
 function ns.SetStance(token, profile)
     if token ~= nil and not isStance(token) then return end
-    if profile == "pvp" then
-        cdb.pvpStance = token
-    elseif profile == "raid" then
-        cdb.raidStance = token
-    else
-        cdb.stance = token
-    end
+    cdb[(PLACE[profile] or PLACE.dungeon).stance] = token
     refresh()
 end
 
@@ -662,7 +668,7 @@ local function sortedList(skills, stance)
     return l
 end
 
--- What you chose for dungeons (or "raid", "pvp").
+-- What you chose for dungeons (or another of the PLACES).
 function ns.ChosenList(profile)
     return sortedList(choices(profile))
 end
@@ -688,10 +694,10 @@ function ns.SetEnabled(on)
     say(db.enabled and "on." or "off. Right-click the minimap button (or /petauto on) to turn it on.")
 end
 
--- The window as in a dungeon (or "raid", or "pvp": a battleground) now, wherever you are. Its icon really switches
--- them; after that, outside, the window offers to put them back. Again to hide it.
+-- The window as in a dungeon (or another of the PLACES) now, wherever you are. Its icon really switches them; after
+-- that, outside, the window offers to put them back. Again to hide it.
 function ns.Preview(profile)
-    profile = (profile == "pvp" or profile == "raid") and profile or "dungeon"
+    profile = PLACE[profile] and profile or "dungeon"
     if preview then
         local was = preview
         preview = false
@@ -707,7 +713,7 @@ function ns.Preview(profile)
         return
     end
     local skills, stance = choices(profile)
-    local where = profile == "pvp" and "in a battleground" or profile == "raid" and "in a raid" or "in a dungeon"
+    local where = PLACE[profile].where
     if not next(skills) and not stance then
         say(("choose what your pet does %s first (/petauto)."):format(where))
         return
@@ -759,15 +765,22 @@ local function loadSettings()
             cdb.raidStance = cdb.stance
         end
     end
-    for _, k in ipairs({ "skills", "raidSkills", "pvpSkills", "saved", "icons" }) do
+    local tables, stances = { "saved", "icons" }, { "savedStance" }
+    for _, p in ipairs(PLACES) do
+        tables[#tables + 1] = p.skills
+        stances[#stances + 1] = p.stance
+    end
+    for _, k in ipairs(tables) do
         if type(cdb[k]) ~= "table" then cdb[k] = {} end
     end
-    for _, t in ipairs({ cdb.skills, cdb.raidSkills, cdb.pvpSkills, cdb.saved }) do
-        for name, v in pairs(t) do
-            if type(name) ~= "string" or type(v) ~= "boolean" then t[name] = nil end
+    for _, k in ipairs(tables) do
+        if k ~= "icons" then
+            for name, v in pairs(cdb[k]) do
+                if type(name) ~= "string" or type(v) ~= "boolean" then cdb[k][name] = nil end
+            end
         end
     end
-    for _, k in ipairs({ "stance", "raidStance", "pvpStance", "savedStance" }) do
+    for _, k in ipairs(stances) do
         if not isStance(cdb[k]) then cdb[k] = nil end
     end
     ns.db, ns.cdb = db, cdb
@@ -822,12 +835,11 @@ local function status()
     say(("%s. Here: %s. Pet: %s."):format(db.enabled and "On" or "Off",
         kind and (place or kind) or "outside", ns.PetName() or "none"))
     local any = false
-    for _, place in ipairs({ { "dungeon", "in a dungeon" }, { "raid", "in a raid" },
-        { "pvp", "in battlegrounds and arenas" } }) do
-        local chosen = ns.ChosenList(place[1])
+    for _, p in ipairs(PLACES) do
+        local chosen = ns.ChosenList(p.key)
         if #chosen > 0 then
             any = true
-            say(place[2] .. ": " .. listText(chosen) .. ".")
+            say((p.all or p.where) .. ": " .. listText(chosen) .. ".")
         end
     end
     if not any then say("nothing chosen yet: |cffffffff/petauto|r.") end
@@ -846,7 +858,7 @@ end
 local HELP = {
     "/petauto - the settings",
     "/petauto preview - the window as in a dungeon now (again to hide it)",
-    "/petauto preview raid | bg - the same as in a raid, or a battleground",
+    "/petauto preview raid | scenario | bg - the same as in a raid, a scenario or a battleground",
     "/petauto on | off - the addon on or off",
     "/petauto back - put the pet back as it was after a dungeon, or not",
     "/petauto sound - sound on or off",
@@ -867,6 +879,8 @@ SlashCmdList.PETAUTOCASTSWITCH = function(msg)
         ns.Preview("pvp")
     elseif msg == "preview raid" or msg == "test raid" then
         ns.Preview("raid")
+    elseif msg == "preview scenario" or msg == "test scenario" then
+        ns.Preview("scenario")
     elseif msg == "on" or msg == "off" then
         ns.SetEnabled(msg == "on")
     elseif msg == "back" then

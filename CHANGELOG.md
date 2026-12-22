@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Scenarios have their own choices, on a Scenarios tab (`/petauto preview scenario` in the chat). Until now the addon did nothing in them, and it still does nothing there until you choose something.
+
 ## 1.2.0
 
 - Raids have their own choices too, on a Raids tab (`/petauto preview raid` in the chat). They start as your dungeon choices were, so nothing changes in raids until you change them there. If "In raids too" was off, they start empty. That option and `/petauto raids` are gone: an empty Raids tab means the addon does nothing in raids.
