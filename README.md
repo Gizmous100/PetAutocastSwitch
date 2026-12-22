@@ -66,7 +66,24 @@ Options, Key Bindings, AddOns, *Pet Autocast Switch*: **Switch the pet's skills 
 
 ## Tests
 
-`luajit tests/test_petautocastswitch.lua` runs the addon against a fake game API.
+`luajit tests/test_petautocastswitch.lua` runs the addon against a fake game API. GitHub runs it on every push.
+
+## Releases
+
+A tag such as `v1.3.0` builds the zip and publishes it as a GitHub release (`.github/workflows/release.yml`, with the BigWigs packager). The tag must match `## Version:` in `PetAutocastSwitch.toc`, and `CHANGELOG.md` needs a `## 1.3.0` section. The zip also goes to CurseForge as a WoW Forever file, once the `.toc` has the CurseForge project's ID and the repository has a `CF_API_TOKEN` secret. Until then the workflow warns that the release goes to GitHub only.
+
+*Actions → Release → Run workflow* only builds the zip, as a downloadable artifact, without publishing anything.
+
+### Setting up CurseForge (once)
+
+1. **Make the project.** In the CurseForge author console, create a World of Warcraft addon project named *Pet Autocast Switch*. For the description, paste in `.github/curseforge-description.html`. The logo is `.github/logo.png` and the license is MIT. CurseForge reviews a new project before anyone else can see it.
+2. **Give the workflow a token.** It needs a CurseForge API token, made in the author console under your account's API tokens. One token works for all your projects, so the one you use for other addons will do. In this repository, add it under *Settings → Secrets and variables → Actions* as a secret named `CF_API_TOKEN` (or run `gh secret set CF_API_TOKEN -R Gizmous100/PetAutocastSwitch` and paste it in).
+3. **Put the project's ID into the addon.** The project page shows its *Project ID*. Add the line `## X-Curse-Project-ID: <that ID>` to `PetAutocastSwitch.toc`, under `## Version:`.
+4. **Release the next version** with a tag, as above. Its run shows the CurseForge upload, and the file appears on the project's *Files* tab.
+
+A release doesn't change the CurseForge project page. When a release adds or renames a feature, update `.github/curseforge-description.html` and paste it into **Description** in the author console again.
+
+Don't install or update this addon with the CurseForge app on the machine where you work on it. The app replaces the whole folder with the release zip, and the `.git` folder, the tests and this README are lost.
 
 ## License
 

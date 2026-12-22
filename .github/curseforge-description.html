@@ -1,0 +1,66 @@
+<h1>Pet Autocast Switch</h1>
+<p>In a dungeon your pet's Growl should be off, so it doesn't pull threat from the tank. In a battleground you may want it on Assist, and in a dungeon on Passive. Out in the world you want it all back as it was. And every time, you forget something.</p>
+<p><strong>Pet Autocast Switch</strong> tells you as you come in. A window in the middle of the screen lists what isn't as you chose, for example <em>Growl: off</em> and <em>Behavior: Passive</em>. <strong>One click on its icon, or one key, switches it all.</strong> When you leave, the window offers to put your pet back as it was.</p>
+<p>Type <code>/petauto</code> or click the minimap button.</p>
+
+<h2>What it switches</h2>
+<ul>
+<li><strong>Each skill that can cast by itself</strong> (autocast): Leave, On or Off. Growl, Dash, Bite, a demon's skills, anything on your pet's bar with an autocast switch.</li>
+<li><strong>The pet's behavior:</strong> Leave, or Assist, Defensive or Passive (the ones on your pet's bar).</li>
+<li><strong>Each place has its own choices:</strong> dungeons, raids, scenarios, and battlegrounds with arenas. The settings have a tab for each. Passive and Growl off in dungeons, Assist in battlegrounds, nothing in raids: it's up to you.</li>
+</ul>
+
+<h2>Why a click</h2>
+<p>The game lets only you switch these, with a click or a key. An addon can't do it on its own (Midnight's rules, which WoW Forever has). So the addon does all the rest: it knows where you are, what your pet has and what needs to change. Your click runs the game's own commands.</p>
+
+<h2>How it works</h2>
+<ul>
+<li><strong>It checks</strong> when you enter or leave a dungeon, a raid, a scenario, a battleground or an arena, when you call or change your pet, and when its bar changes. A pet that comes later gets the window then.</li>
+<li><strong>The window goes away by itself</strong> once everything is switched. A line in the chat says what changed. If the game didn't switch something, a line says what to click on the pet bar.</li>
+<li><strong>Back as before when you leave:</strong> before it switches anything, the addon notes how it was. Out again, the window offers to put it back, with one more click. If you go from a dungeon straight into a battleground, it still remembers how your pet was outside.</li>
+<li><strong>The X</strong> inside closes the window until you come in again. The key still works. Outside, the X keeps your pet as it is now.</li>
+<li><strong>In a fight</strong> the game doesn't let addons change the window or what its icon does. The window fades but still works. Changes wait until the fight is over.</li>
+<li><strong>On a mount</strong> the game sets your pet to Passive. The addon leaves the behavior alone until you are off the mount.</li>
+<li><strong>Any pet</strong>, not only a hunter's: a warlock's demon too.</li>
+</ul>
+
+<h2>The key</h2>
+<p>Options, Key Bindings, AddOns, <em>Pet Autocast Switch</em>: <strong>Switch the pet's skills and behavior now</strong>. The key does what the window's icon does, even after you close the window with the X. When nothing needs switching, it does nothing.</p>
+
+<h2>Settings</h2>
+<ul>
+<li><strong>Four tabs:</strong> Dungeons, Raids, Scenarios, and Battlegrounds &amp; arenas. Each has the pet's behavior and a row for each skill. A skill you chose for another pet stays on the list. In a raid, a scenario or a battleground the settings open on its tab. Choices are kept per character.</li>
+<li><strong>Addon on</strong>, <strong>Back as before when you leave</strong>, <strong>Sound with the window</strong> and the <strong>minimap button</strong>.</li>
+<li><strong>Preview</strong> shows the window now, as in the place of the tab you are on. Its icon really switches your pet, and then the window offers to put it back. <strong>Window to the middle</strong> puts the window back. You can drag it anywhere.</li>
+</ul>
+<p>At the top the window shows where you are, your pet, and what waits to be switched or put back.</p>
+<p><strong>The minimap button:</strong> left-click opens the settings, right-click turns the addon off, and again back on. Drag it to move it round the map. Its icon is gray while the addon is off. It is also in the game's addon menu.</p>
+
+<h2>Commands</h2>
+<table>
+<thead>
+<tr><th>Command</th><th>What it does</th></tr>
+</thead>
+<tbody>
+<tr><td><code>/petauto</code> or <code>/petautocastswitch</code></td><td>open or close the settings</td></tr>
+<tr><td><code>/petauto preview</code></td><td>the window as in a dungeon now (again to hide it)</td></tr>
+<tr><td><code>/petauto preview raid</code>, <code>scenario</code> or <code>bg</code></td><td>the same, as in a raid, a scenario or a battleground</td></tr>
+<tr><td><code>/petauto on</code> or <code>off</code></td><td>the addon on or off</td></tr>
+<tr><td><code>/petauto back</code></td><td>put your pet back as it was when you leave, or not</td></tr>
+<tr><td><code>/petauto sound</code></td><td>the sound on or off</td></tr>
+<tr><td><code>/petauto status</code></td><td>what the addon knows now: where you are, your choices, what waits</td></tr>
+<tr><td><code>/petauto minimap</code></td><td>minimap button on or off</td></tr>
+<tr><td><code>/petauto reset</code></td><td>the window back in the middle of the screen</td></tr>
+<tr><td><code>/petauto help</code></td><td>list the commands</td></tr>
+</tbody>
+</table>
+
+<h2>Privacy and safety</h2>
+<ul>
+<li><strong>Nothing leaves your game.</strong> The addon sends nothing anywhere. Its messages go only to your own chat window.</li>
+<li><strong>Only what the game allows.</strong> Your pet changes only when you click the icon or press your key. The icon runs the game's own commands (<code>/petautocaston</code>, <code>/petautocastoff</code>, <code>/petpassive</code> and the like) and clicks the pet bar's own button for the behavior. Nothing is switched by itself.</li>
+</ul>
+
+<h2>Reporting a problem</h2>
+<p>Open a <a href="https://github.com/Gizmous100/PetAutocastSwitch/issues">GitHub issue</a> with a screenshot and the output of <code>/petauto status</code>.</p>
+<p>Source code: <a href="https://github.com/Gizmous100/PetAutocastSwitch">github.com/Gizmous100/PetAutocastSwitch</a> (MIT license).</p>
