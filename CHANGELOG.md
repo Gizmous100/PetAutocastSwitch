@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Battlegrounds and arenas, with their own choices: the behavior and each skill, set apart from the dungeon ones. The settings have a tab for each (Dungeons, Battlegrounds & arenas), and Preview shows the tab you are on (`/petauto preview bg` in the chat). After a battleground or an arena, the window offers to put the pet back as it was, as after a dungeon.
+
 ## 1.0.0
 
 - First version. In a dungeon (and in raids, if you want), a window lists the pet skills that aren't as you chose. One click on its icon switches them all. A key can do it too. After you leave, the window offers to put them back as they were.

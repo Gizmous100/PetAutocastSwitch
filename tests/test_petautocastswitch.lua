@@ -347,7 +347,7 @@ check(logHas("Growl off, Dash on."), "a line says what was switched")
 S.sounds = 0
 leave()
 check(shown(), "window out of the dungeon")
-check(windowSays("Out of the dungeon: back as before"), "header: back as before")
+check(windowSays("Outside again: back as before"), "header: back as before")
 check(macro() == "/petautocaston Growl\n/petautocastoff Dash", "the macro puts them back")
 check(S.sounds == 1, "sound with it")
 clickIcon()
@@ -386,7 +386,7 @@ check(not shown(), "not offered again")
 -- put them back by hand, as before
 skill("Growl").on, skill("Dash").on = true, false
 
--- 8. Raids: only with the setting on. Battlegrounds never.
+-- 8. Raids: only with the setting on. Battlegrounds have their own choices (none yet).
 ns.Set("raids", false)
 enter("raid", "Molten Core")
 check(not shown(), "no window in a raid with raids off")
@@ -396,7 +396,7 @@ check(windowSays("In a raid, switch"), "header: in a raid")
 S.inside, S.kind = true, "pvp"
 fire("PLAYER_ENTERING_WORLD", false, false)
 advance(3)
-check(not shown(), "no window in a battleground")
+check(not shown(), "no window in a battleground: nothing chosen for it")
 leave()
 
 -- 9. A fight: the window and its macro are not touched; the click still works; after the fight it all catches up.
@@ -768,9 +768,105 @@ check(not shown(), "nothing offered after")
 setStance("PET_MODE_DEFENSIVE")
 ns.SetStance(nil)
 
--- 20. Saved settings with junk in them are cleaned when the addon loads (loaded again here, as after a restart).
+-- 20. Battlegrounds and arenas: their own choices. The dungeon ones don't count there, nor these in a dungeon.
+local function stanceMacro(cmd, slot)
+    return cmd .. "\n/click PetActionButton" .. slot .. " LeftButton 1\n/click PetActionButton" .. slot
+end
+ns.SetChoice("Growl", false)
+ns.SetStance("PET_MODE_PASSIVE")
+ns.SetStance("PET_MODE_ASSIST", "pvp")
+ns.SetChoice("Dash", true, "pvp")
+local c = PetAutocastSwitchCharDB
+check(c.pvpStance == "PET_MODE_ASSIST" and c.pvpSkills.Dash == true and c.skills.Dash == nil
+    and c.stance == "PET_MODE_PASSIVE", "the two kept apart")
+S.sounds = 0
+enter("pvp", "Warsong Gulch")
+check(shown() and windowSays("In a battleground, switch"), "window in a battleground")
+check(S.sounds == 1, "sound with it")
+check(macro() == "/petautocaston Dash\n" .. stanceMacro("/petassist", 8), "the battleground's choices only")
+clickIcon()
+check(skill("Dash").on and skill("Growl").on and stanceIs() == "PET_MODE_ASSIST", "Dash on, Assist; Growl untouched")
+leave()
+check(shown() and windowSays("Outside again"), "back as before offered after it")
+check(macro() == "/petautocastoff Dash\n" .. stanceMacro("/petdefensive", 9), "the macro puts them back")
+clickIcon()
+check(not skill("Dash").on and stanceIs() == "PET_MODE_DEFENSIVE", "back")
+-- an arena counts as a battleground
+enter("arena", "Nagrand Arena")
+check(shown() and windowSays("In an arena, switch"), "window in an arena")
+check(macro() == "/petautocaston Dash\n" .. stanceMacro("/petassist", 8), "the battleground's choices there too")
+clickIcon()
+leave()
+clickIcon()
+-- a dungeon: the dungeon's choices only
+enter()
+check(macro() == "/petautocastoff Growl\n" .. stanceMacro("/petpassive", 10), "the dungeon's choices only")
+-- from the dungeon straight into a battleground: how it was outside is still what goes back
+clickIcon()
+enter("pvp", "Warsong Gulch")
+check(macro() == "/petautocaston Dash\n" .. stanceMacro("/petassist", 8), "then the battleground's choices")
+clickIcon()
+check(c.savedStance == "PET_MODE_DEFENSIVE" and c.saved.Growl == true and c.saved.Dash == false,
+    "how it was outside, kept")
+leave()
+check(macro() == "/petautocaston Growl\n/petautocastoff Dash\n" .. stanceMacro("/petdefensive", 9),
+    "all back as outside")
+clickIcon()
+check(skill("Growl").on and not skill("Dash").on and stanceIs() == "PET_MODE_DEFENSIVE", "back as outside")
+
+-- 20b. The settings: a tab for each, the title follows it. Preview from the battlegrounds tab. Status names both.
+local function button(text)
+    for _, f in ipairs(frames) do
+        if f.template == "UIPanelButtonTemplate" and rawget(f, "text") == text then return f end
+    end
+end
+ns.UI.Show()
+check(anySays("IN A DUNGEON") and settingsBox("Passive").checked, "outside it opens on the dungeons tab")
+button("Battlegrounds & arenas"):Click()
+check(anySays("IN BATTLEGROUNDS AND ARENAS"), "the title follows the tab")
+check(settingsBox("Assist").checked and not settingsBox("Passive").checked, "the battlegrounds' behavior")
+settingsBox("Passive"):Click()
+check(c.pvpStance == "PET_MODE_PASSIVE" and c.stance == "PET_MODE_PASSIVE", "a box sets the battlegrounds' choice")
+settingsBox("Assist"):Click()
+check(c.pvpStance == "PET_MODE_ASSIST", "and back to Assist")
+local rowFound = false
+for _, o in ipairs(objects) do
+    if o.parent == _G["PetAutocastSwitchSettings"] and o.shown and type(o.text) == "string"
+        and o.text:find("|cffffffffDash|r", 1, true) then rowFound = true end
+end
+check(rowFound, "the skills shown there too")
+button("Preview"):Click()
+check(shown() and windowSays("Preview: in a battleground, switch"), "preview of the battlegrounds' choices")
+check(macro() == "/petautocaston Dash\n" .. stanceMacro("/petassist", 8), "its macro")
+button("Dungeons"):Click()
+button("Preview"):Click()
+check(shown() and windowSays("Preview: in a dungeon, switch"), "the other tab's Preview shows the dungeon's")
+button("Preview"):Click()
+check(not shown(), "again: hidden")
+ns.UI.Toggle()
+enter("pvp", "Warsong Gulch")
+ns.UI.Show()
+check(anySays("IN BATTLEGROUNDS AND ARENAS"), "in a battleground it opens on that tab")
+ns.UI.Toggle()
+clickIcon()
+leave()
+clickIcon()
+printed = {}
+SlashCmdList.PETAUTOCASTSWITCH("status")
+check(logHas("in a dungeon: Growl off, Passive"), "status: the dungeon's choices")
+check(logHas("in battlegrounds and arenas: Dash on, Assist"), "status: the battlegrounds' choices")
+SlashCmdList.PETAUTOCASTSWITCH("preview bg")
+check(shown() and windowSays("Preview: in a battleground"), "/petauto preview bg")
+SlashCmdList.PETAUTOCASTSWITCH("preview bg")
+check(not shown(), "again: hidden")
+ns.SetChoice("Growl", nil)
+ns.SetStance(nil)
+ns.SetChoice("Dash", nil, "pvp")
+ns.SetStance(nil, "pvp")
+
+-- 21. Saved settings with junk in them are cleaned when the addon loads (loaded again here, as after a restart).
 rawset(_G, "PetAutocastSwitchCharDB", { skills = { Growl = "off", Dash = true, [5] = false }, saved = "x",
-    stance = "PET_MODE_PASSIVE", savedStance = "Growl" })
+    stance = "PET_MODE_PASSIVE", savedStance = "Growl", pvpSkills = { Bite = 1, Claw = false }, pvpStance = 3 })
 rawset(_G, "PetAutocastSwitchDB", { raids = false })
 do
     local ns2 = {}
@@ -786,6 +882,7 @@ do
     check(type(c.saved) == "table" and next(c.saved) == nil, "a broken saved table made new")
     check(type(c.icons) == "table", "the icons table made")
     check(c.stance == "PET_MODE_PASSIVE" and c.savedStance == nil, "a behavior kept, junk in its place dropped")
+    check(c.pvpSkills.Bite == nil and c.pvpSkills.Claw == false and c.pvpStance == nil, "the battlegrounds' too")
     check(PetAutocastSwitchDB.raids == false and PetAutocastSwitchDB.enabled == true, "kept settings, defaults added")
 end
 

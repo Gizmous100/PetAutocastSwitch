@@ -1,7 +1,7 @@
 -- Pet Autocast Switch: the settings window (/petauto, the minimap button). It looks like Rep Reminder's and Track By
 -- Target's: a dark field with a thin edge, section titles, each group of options in a card with a stripe; here in
--- the hunter's green. The behavior card comes first; the skills card grows with the skills shown, and the options
--- below it move down.
+-- the hunter's green. Two tabs choose whose choices are shown: dungeons, or battlegrounds and arenas. The behavior
+-- card comes first; the skills card grows with the skills shown, and the options below it move down.
 local _, ns = ...
 
 local UI = {}
@@ -14,6 +14,9 @@ local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
 local ROW = 28
 local frame, statusFS, lower, skillsBg, skillsStripe, emptyFS
 local behavior, behaviorName -- the behavior card and its first line
+local sectionTitle -- "IN A DUNGEON" or "IN BATTLEGROUNDS AND ARENAS"
+local profile = "dungeon" -- the tab shown: "dungeon" or "pvp"
+local tabs = {} -- { button, key }
 local skillsTop -- where the skills card starts, from the window's top
 local checks = {} -- every check box: { cb, fs, get, text } (text: a function when the label changes)
 local notes = {} -- gray lines: { fs, text function }
@@ -22,12 +25,24 @@ local stanceBoxes = {} -- the behavior card's boxes: { cb, fs, token, label, tip
 local BEHAVIOR_H = 2 * ROW + 12
 local PET_ICON = "Interface\\Icons\\Ability_Hunter_BeastTaming"
 
--- What each behavior does, for its box's tooltip.
+-- The tabs. where: how the tooltips name the place.
+local PROFILES = {
+    { key = "dungeon", label = "Dungeons", width = 100, title = "IN A DUNGEON", where = "In a dungeon",
+        tip = "What your pet does in dungeons, and in raids with \"In raids too\" on." },
+    { key = "pvp", label = "Battlegrounds & arenas", width = 180, title = "IN BATTLEGROUNDS AND ARENAS",
+        where = "In battlegrounds", tip = "What your pet does in battlegrounds and arenas. These are their own "
+            .. "choices: the dungeon ones don't count there." },
+}
+local function Where()
+    return profile == "pvp" and PROFILES[2].where or PROFILES[1].where
+end
+
+-- What each behavior does, for its box's tooltip (%s: the place).
 local STANCE_TIPS = {
-    PET_MODE_ASSIST = "In a dungeon the pet attacks your target.",
-    PET_MODE_DEFENSIVE = "In a dungeon the pet attacks what attacks you or it.",
-    PET_MODE_PASSIVE = "In a dungeon the pet attacks only when you send it.",
-    PET_MODE_AGGRESSIVE = "In a dungeon the pet attacks any enemy near it.",
+    PET_MODE_ASSIST = "%s the pet attacks your target.",
+    PET_MODE_DEFENSIVE = "%s the pet attacks what attacks you or it.",
+    PET_MODE_PASSIVE = "%s the pet attacks only when you send it.",
+    PET_MODE_AGGRESSIVE = "%s the pet attacks any enemy near it.",
 }
 
 -- The three choices for a skill, as columns: the check boxes' x from the window's left.
@@ -35,9 +50,9 @@ local COLS = {
     { label = "Leave", value = nil, x = W - 196,
         tip = "The addon doesn't touch this skill." },
     { label = "On", value = true, x = W - 132,
-        tip = "In a dungeon the pet casts it by itself." },
+        tip = "%s the pet casts it by itself." },
     { label = "Off", value = false, x = W - 68,
-        tip = "In a dungeon the pet doesn't cast it by itself (you still can)." },
+        tip = "%s the pet doesn't cast it by itself (you still can)." },
 }
 
 ------------------------------------------------------------------------------------------------ fonts
@@ -117,7 +132,7 @@ local function MakeNote(parent, x, y, text)
     return fs
 end
 
--- A section title with a gray line under it and a thin rule; returns the new y.
+-- A section title with a gray line under it and a thin rule; returns the new y and the title.
 local function Section(parent, y, text, subText)
     local fs = parent:CreateFontString(nil, "OVERLAY")
     fs:SetFontObject(FONT.Section())
@@ -135,7 +150,7 @@ local function Section(parent, y, text, subText)
     line:SetColorTexture(ACCENT[1], ACCENT[2], ACCENT[3], 0.35)
     line:SetPoint("TOPLEFT", 18, -y)
     line:SetSize(W - 36, 1)
-    return y + 10
+    return y + 10, fs
 end
 
 -- A card: a light field with the stripe on its left, from y down `height`. Returns both, to resize them later.
@@ -156,8 +171,9 @@ end
 -- Two lines: where you are, the pet, on or off; then what waits and the key.
 local function StatusText()
     local kind, place = ns.PlaceHere()
-    local here = kind and ("|cffffffff%s|r"):format(place or (kind == "raid" and "a raid" or "a dungeon"))
-        or (GRAY .. "outside a dungeon|r")
+    local here = kind and ("|cffffffff%s|r"):format(place or (kind == "raid" and "a raid"
+        or kind == "pvp" and "a battleground" or kind == "arena" and "an arena" or "a dungeon"))
+        or (GRAY .. "outside|r")
     local pet = ns.PetName()
     local line1 = ("Here: %s   ·   pet: %s   ·   addon: %s"):format(here,
         pet and ("|cffffffff" .. pet .. "|r") or (GRAY .. "none out|r"),
@@ -189,7 +205,7 @@ local function StanceBox(i)
     fs:ClearAllPoints()
     fs:SetPoint("LEFT", cb, "RIGHT", 2, 0)
     -- one choice of these: a click always picks this one (the window then checks only it)
-    cb:SetScript("OnClick", function() ns.SetStance(r.token) end)
+    cb:SetScript("OnClick", function() ns.SetStance(r.token, profile) end)
     cb:SetScript("OnEnter", function(self) Tip(self, "Behavior: " .. (r.label or ""), r.tip) end)
     cb:SetScript("OnLeave", function() GameTooltip:Hide() end)
     r.cb, r.fs = cb, fs
@@ -199,7 +215,7 @@ end
 
 -- The first line says what the pet does now; under it a box for Leave and for each behavior, side by side.
 local function LayoutBehavior()
-    local b = ns.StanceRows()
+    local b = ns.StanceRows(profile)
     local now, icon
     for _, o in ipairs(b.options) do
         if o.token == b.now then now, icon = o.label, o.icon end
@@ -211,7 +227,8 @@ local function LayoutBehavior()
     local opts = { { label = "Leave", tip = "The addon doesn't change how your pet acts." } }
     for _, o in ipairs(b.options) do
         opts[#opts + 1] = { token = o.token, label = o.label,
-            tip = STANCE_TIPS[o.token] or ("In a dungeon the pet is set to " .. o.label .. ".") }
+            tip = STANCE_TIPS[o.token] and STANCE_TIPS[o.token]:format(Where())
+                or (Where() .. " the pet is set to " .. o.label .. ".") }
     end
     local x = 28
     for i, o in ipairs(opts) do
@@ -248,8 +265,10 @@ local function SkillRow(i)
         local fs = cb.Text or cb.text
         if fs then fs:SetText("") end
         -- one choice of three: a click always picks this one (the window then checks only it)
-        cb:SetScript("OnClick", function() if r.skill then ns.SetChoice(r.skill, col.value) end end)
-        cb:SetScript("OnEnter", function(self) Tip(self, (r.skill or "") .. ": " .. col.label, col.tip) end)
+        cb:SetScript("OnClick", function() if r.skill then ns.SetChoice(r.skill, col.value, profile) end end)
+        cb:SetScript("OnEnter", function(self)
+            Tip(self, (r.skill or "") .. ": " .. col.label, (col.tip:gsub("%%s", Where())))
+        end)
         cb:SetScript("OnLeave", function() GameTooltip:Hide() end)
         r.cbs[c] = cb
     end
@@ -259,7 +278,7 @@ end
 
 -- The rows for the pet's skills and the others with a choice; the card and everything under it follow.
 local function LayoutSkills()
-    local entries = ns.SkillRows()
+    local entries = ns.SkillRows(profile)
     for i, e in ipairs(entries) do
         local r = SkillRow(i)
         r.skill = e.name
@@ -294,19 +313,21 @@ end
 local function BuildLower()
     lower = CreateFrame("Frame", nil, frame)
     lower:SetSize(W, 10)
-    local y = Section(lower, 0, "OPTIONS", "The X on the window closes it until you come in again; out of a dungeon "
-        .. "it keeps the skills as they are. In a fight the window fades but still works.")
+    local y = Section(lower, 0, "OPTIONS", "The X on the window closes it until you come in again; outside it "
+        .. "keeps your pet as it is. In a fight the window fades but still works.")
     local top = y
     y = y + 8
     MakeCheck(lower, 28, y, "Addon on", { "Addon on", "Off: no window, and the key does nothing." },
         function() return ns.db.enabled end, function(v) ns.SetEnabled(v) end)
     y = y + ROW
-    MakeCheck(lower, 28, y, "In raids too", { "In raids too", "Off: dungeons only." },
+    MakeCheck(lower, 28, y, "In raids too", { "In raids too", "The dungeons' choices in raids too. Off: dungeons "
+        .. "only." },
         function() return ns.db.raids end, function(v) ns.Set("raids", v) end)
     y = y + ROW
-    MakeCheck(lower, 28, y, "Back as before after the dungeon",
-        { "Back as before", "Before it switches a skill, the addon notes how it was. Out of the dungeon the window "
-            .. "offers to put it back (one click again). The X there keeps them as they are." },
+    MakeCheck(lower, 28, y, "Back as before when you leave",
+        { "Back as before", "Before it switches the behavior or a skill, the addon notes how it was. When you leave "
+            .. "(a dungeon, a battleground or an arena) the window offers to put it back (one click again). The X "
+            .. "there keeps your pet as it is." },
         function() return ns.db.restore end, function(v) ns.Set("restore", v) end)
     y = y + ROW
     MakeCheck(lower, 28, y, "Sound with the window", { "Sound", "The raid warning sound when the window comes up." },
@@ -331,10 +352,10 @@ local function BuildLower()
     foot:SetFontObject(FONT.Small())
     foot:SetPoint("TOPLEFT", 18, -(y + 1))
     foot:SetText("|cffffffff/petauto help|r: all chat commands")
-    local previewBtn = MakeButton(lower, "Preview", 90, function() ns.Preview() end)
+    local previewBtn = MakeButton(lower, "Preview", 90, function() ns.Preview(profile) end)
     previewBtn:SetPoint("TOPRIGHT", -16, -(y - 4))
-    TipScripts(previewBtn, "Preview", "Shows the window as in a dungeon now. Its icon really switches the skills; "
-        .. "then the window offers to put them back. Click again to hide it.")
+    TipScripts(previewBtn, "Preview", "Shows the window now as in a dungeon (or a battleground, on that tab). Its "
+        .. "icon really switches them; then the window offers to put them back. Click again to hide it.")
     local resetBtn = MakeButton(lower, "Window to the middle", 170, function() ns.ResetPosition() end)
     resetBtn:SetPoint("RIGHT", previewBtn, "LEFT", -8, 0)
     TipScripts(resetBtn, "Window to the middle", "Puts the window back in the middle of the screen. You can drag it "
@@ -367,7 +388,7 @@ local function Create()
     local sub = f:CreateFontString(nil, "OVERLAY")
     sub:SetFontObject(FONT.Small())
     sub:SetPoint("BOTTOMLEFT", title, "BOTTOMRIGHT", 10, 2)
-    sub:SetText("your pet in dungeons")
+    sub:SetText("your pet in dungeons and battlegrounds")
     local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
     close:SetPoint("TOPRIGHT", -2, -2)
 
@@ -385,9 +406,22 @@ local function Create()
     end
     y = y + 46
 
-    y = Section(f, y, "IN A DUNGEON", "How your pet should act there, and what each of its skills should do. The "
-        .. "game lets only you switch them, not an addon: a window comes up, and one click on its icon (or your key) "
-        .. "switches them all. A skill of another pet stays on the list once chosen.")
+    y, sectionTitle = Section(f, y, PROFILES[1].title, "How your pet should act there, and what each of its skills "
+        .. "should do. Dungeons and battlegrounds (arenas too) each have their own. The game lets only you switch "
+        .. "them, not an addon: a window comes up, and one click on its icon (or your key) switches them all.")
+    local x = 16
+    for _, p in ipairs(PROFILES) do
+        local b = MakeButton(f, p.label, p.width, function()
+            profile = p.key
+            UI.Refresh()
+        end)
+        b:SetPoint("TOPLEFT", f, "TOPLEFT", x, -y)
+        b:SetDisabledFontObject(Font("TabOn", 13, 1, 1, 1)) -- the tab shown can't be clicked: white
+        TipScripts(b, p.label, p.tip)
+        tabs[#tabs + 1] = { button = b, key = p.key }
+        x = x + p.width + 8
+    end
+    y = y + 24 + 10
     behavior = CreateFrame("Frame", nil, f)
     behavior:SetPoint("TOPLEFT", f, "TOPLEFT", 0, -y)
     behavior:SetSize(W, BEHAVIOR_H)
@@ -425,6 +459,10 @@ function UI.Refresh()
     local line1, line2 = StatusText()
     statusFS[1]:SetText(line1)
     statusFS[2]:SetText(line2)
+    for _, t in ipairs(tabs) do t.button:SetEnabled(t.key ~= profile) end
+    for _, p in ipairs(PROFILES) do
+        if p.key == profile then sectionTitle:SetText(p.title) end
+    end
     LayoutBehavior()
     LayoutSkills()
     for _, c in ipairs(checks) do
@@ -438,6 +476,7 @@ end
 
 function UI.Show()
     Create()
+    profile = ns.ProfileHere() or profile -- in a battleground it opens on that tab
     frame:Show()
     UI.Refresh()
 end
