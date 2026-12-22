@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: |cffabd473Pet Autocast Switch|r
 ## Notes: In a dungeon, switches the pet skills you choose to cast by themselves or not (Growl off, for one) and the pet's behavior (Passive, Defensive, Assist), and back as they were after you leave. Raids, and battlegrounds with arenas, have their own choices. The game lets only you switch them: one click on the window's icon, or a key. /petauto
-## Version: 1.1.0
+## Version: 1.2.0
 ## X-License: MIT
 ## SavedVariables: PetAutocastSwitchDB
 ## SavedVariablesPerCharacter: PetAutocastSwitchCharDB
