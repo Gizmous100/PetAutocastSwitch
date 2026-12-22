@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.0
 
 - Scenarios have their own choices, on a Scenarios tab (`/petauto preview scenario` in the chat). Until now the addon did nothing in them, and it still does nothing there until you choose something.
 
