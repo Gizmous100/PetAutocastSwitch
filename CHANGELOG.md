@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The addon can see and set only the behaviors on your pet bar. When none is there, the settings now say so and tell you to drag them there from the pet's spellbook. Before, they said "now none" and nothing was switched in a dungeon. A behavior you chose that isn't on the bar is named too, and `/petauto status` says the same.
+- The pet's behavior is read also when the game gives it some other way: not marked as a command, or by its name ("Defensive") or its picture's name only.
+- The settings' subtitle no longer runs under the close button. It is shorter now and stops before the button.
+- `/petauto bar` shows the pet bar as the addon reads it, slot by slot, for a report. `/petauto status` says the pet's behavior now.
+
 ## 1.3.1
 
 - **Now on CurseForge.** Install and update it with the CurseForge app: pick your *WoW Forever* installation first. The addon itself is the same as in 1.3.0.

@@ -67,13 +67,17 @@ resetState()
 local function skill(name)
     for _, e in ipairs(S.bar) do if e.name == name then return e end end
 end
--- The behavior the pet has now, and setting it as the game does: one of them on, the others off.
+-- The behavior a slot is (e.stance when the bar names it some other way), the one the pet has now, and setting it as
+-- the game does: one of them on, the others off.
+local function stanceOfEntry(e)
+    return e.stance or (e.name:find("^PET_MODE_") and e.name) or nil
+end
 local function stanceIs()
-    for _, e in ipairs(S.bar) do if e.name:find("^PET_MODE_") and e.active then return e.name end end
+    for _, e in ipairs(S.bar) do if stanceOfEntry(e) and e.active then return stanceOfEntry(e) end end
 end
 local function setStance(token)
     for _, e in ipairs(S.bar) do
-        if e.name:find("^PET_MODE_") then e.active = (e.name == token) end
+        if stanceOfEntry(e) then e.active = (stanceOfEntry(e) == token) end
     end
 end
 
@@ -93,7 +97,7 @@ GetPetActionInfo = function(slot)
     if not e then return nil end
     if S.barSecret then return SECRET, SECRET, SECRET, SECRET, SECRET, SECRET, SECRET end
     local active = e.active or false
-    if S.activeSecret and e.name:find("^PET_MODE_") then active = SECRET end
+    if S.activeSecret and stanceOfEntry(e) then active = SECRET end
     return e.name, e.tex, e.token or false, active, e.allowed or false, e.on or false, 1000 + slot
 end
 GetBindingKey = function(action)
@@ -119,7 +123,7 @@ local function runMacro(text)
             S.clicks[#S.clicks + 1] = rest
             local slot = tonumber(rest:match("^PetActionButton(%d+)"))
             local e = slot and S.bar[slot]
-            if e and e.token and e.name:find("^PET_MODE_") then setStance(e.name) end
+            if e and stanceOfEntry(e) then setStance(stanceOfEntry(e)) end
         end
     end
 end
@@ -766,15 +770,119 @@ check(not shown(), "nothing offered after")
 setStance("PET_MODE_DEFENSIVE")
 ns.SetStance(nil)
 
--- 20. Battlegrounds and arenas: their own choices. The dungeon ones don't count there, nor these in a dungeon.
+-- A behavior's lines in the icon's macro; the per-character saved table.
 local function stanceMacro(cmd, slot)
     return cmd .. "\n/click PetActionButton" .. slot .. " LeftButton 1\n/click PetActionButton" .. slot
 end
+local c = PetAutocastSwitchCharDB
+
+-- 19g. This game may give the behaviors some other way: not marked as commands, by the game's name ("Defensive")
+-- with only the picture's name, or by the game's name alone. They are read all the same. /petauto bar shows the bar.
+local function stanceBar(kind)
+    local bar = freshBar()
+    for _, e in ipairs(bar) do
+        local token = e.name:find("^PET_MODE_") and e.name
+        if token then
+            e.stance = token
+            if kind == "nottoken" then
+                e.token = false
+            elseif kind == "texture" then
+                e.token, e.name = nil, token:gsub("^PET_MODE_", ""):lower():gsub("^%l", string.upper)
+            elseif kind == "label" then
+                e.token, e.tex = nil, 136000
+                e.name = token:gsub("^PET_MODE_", ""):lower():gsub("^%l", string.upper)
+            end
+        end
+    end
+    return bar
+end
+PET_MODE_ASSIST, PET_MODE_DEFENSIVE, PET_MODE_PASSIVE = "Assist", "Defensive", "Passive" -- the game's names
+for _, kind in ipairs({ "nottoken", "texture", "label" }) do
+    S.bar = stanceBar(kind)
+    fire("PET_BAR_UPDATE")
+    advance(1)
+    check(ns.StanceRows().now == "PET_MODE_DEFENSIVE", kind .. ": Defensive read")
+    ns.SetStance("PET_MODE_PASSIVE")
+    enter()
+    check(shown() and macro() == stanceMacro("/petpassive", 10), kind .. ": Passive offered in a dungeon")
+    clickIcon()
+    check(stanceIs() == "PET_MODE_PASSIVE" and c.savedStance == "PET_MODE_DEFENSIVE", kind .. ": Passive set")
+    leave()
+    clickIcon()
+    check(stanceIs() == "PET_MODE_DEFENSIVE" and c.savedStance == nil, kind .. ": Defensive again")
+    ns.SetStance(nil)
+end
+PET_MODE_ASSIST, PET_MODE_DEFENSIVE, PET_MODE_PASSIVE = nil, nil, nil
+S.bar = freshBar()
+fire("PET_BAR_UPDATE")
+advance(1)
+printed = {}
+SlashCmdList.PETAUTOCASTSWITCH("bar")
+check(logHas("10: PET_MODE_PASSIVE, PET_PASSIVE_TEXTURE, true, false, false, false"), "/petauto bar: each slot")
+check(logHas("behaviors read: Assist (slot 8), Defensive (slot 9), Passive (slot 10). On now: Defensive."),
+    "/petauto bar: what is read")
+S.activeSecret = true
+printed = {}
+SlashCmdList.PETAUTOCASTSWITCH("bar")
+check(logHas("9: PET_MODE_DEFENSIVE, PET_DEFENSIVE_TEXTURE, true, hidden") and logHas("the game hides some"),
+    "/petauto bar: a hidden value says so")
+S.activeSecret = false
+printed = {}
+SlashCmdList.PETAUTOCASTSWITCH("status")
+check(logHas("behavior now: Defensive."), "status says the behavior now")
+
+-- 19h. No behavior on the pet bar (as one player had: five skills there, slots 9 and 10 empty). The addon can't see
+-- or set one then: the settings, status and /petauto bar say so, and how to put them there. A chosen one that isn't on
+-- the bar is named.
+ns.SetStance("PET_MODE_PASSIVE")
+S.bar = freshBar()
+for i = 10, 8, -1 do table.remove(S.bar, i) end
+fire("PET_BAR_UPDATE")
+advance(1)
+ns.UI.Show()
+ns.UI.Refresh()
+check(anySays("none on your pet bar")
+    and anySays("None is on your pet bar. Drag them there from the pet's spellbook."), "none on the bar: settings")
+check(settingsBox("Passive").checked, "none on the bar: the choice is kept")
+printed = {}
+SlashCmdList.PETAUTOCASTSWITCH("status")
+check(logHas("behavior now: not known. None is on your pet bar, so the addon can't see or set it."),
+    "none on the bar: status")
+printed = {}
+SlashCmdList.PETAUTOCASTSWITCH("bar")
+check(logHas("behaviors read: none. On now: none. None is on your pet bar. Drag them there"),
+    "none on the bar: /petauto bar")
+S.bar = freshBar()
+table.remove(S.bar, 8) -- Defensive and Passive on the bar, not Assist
+fire("PET_BAR_UPDATE")
+advance(1)
+ns.SetStance("PET_MODE_ASSIST")
+ns.UI.Refresh()
+check(anySays("now Defensive") and anySays("Assist isn't on your pet bar. Drag it there from the pet's spellbook."),
+    "a chosen one not on the bar: settings")
+printed = {}
+SlashCmdList.PETAUTOCASTSWITCH("status")
+check(logHas("Assist (in a dungeon) isn't on your pet bar, so it can't be set."), "a chosen one not on the bar: status")
+ns.SetStance("PET_MODE_PASSIVE")
+ns.UI.Refresh()
+check(anySays("Only behaviors on your pet bar can be seen and set.") and not anySays("isn't on your pet bar"),
+    "all well: the plain note")
+setStance("PET_MODE_ASSIST") -- the pet on one that isn't on the bar
+fire("PET_BAR_UPDATE")
+advance(1)
+ns.UI.Refresh()
+check(anySays("now one that isn't on your pet bar"), "the pet on one not on the bar")
+ns.UI.Toggle()
+ns.SetStance(nil)
+S.bar = freshBar()
+fire("PET_BAR_UPDATE")
+advance(1)
+
+-- 20. Battlegrounds and arenas: their own choices. The dungeon ones don't count there, nor these in a dungeon.
 ns.SetChoice("Growl", false)
 ns.SetStance("PET_MODE_PASSIVE")
 ns.SetStance("PET_MODE_ASSIST", "pvp")
 ns.SetChoice("Dash", true, "pvp")
-local c = PetAutocastSwitchCharDB
 check(c.pvpStance == "PET_MODE_ASSIST" and c.pvpSkills.Dash == true and c.skills.Dash == nil
     and c.stance == "PET_MODE_PASSIVE", "the two kept apart")
 S.sounds = 0

@@ -11,10 +11,11 @@ ns.UI = UI
 local W = 520
 local ACCENT = { 0.67, 0.83, 0.45 }
 local GRAY = "|cff8c8c8c"
+local ORANGE = "|cffff9933"
 local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
 local ROW = 28
 local frame, statusFS, lower, skillsBg, skillsStripe, emptyFS
-local behavior, behaviorName -- the behavior card and its first line
+local behavior, behaviorName, behaviorNote -- the behavior card, its first line and its last (a note)
 local sectionTitle -- the tab's title: "IN A DUNGEON"...
 local profile = "dungeon" -- the tab shown: "dungeon", "raid", "scenario" or "pvp"
 local tabs = {} -- { button, key }
@@ -23,7 +24,7 @@ local checks = {} -- every check box: { cb, fs, get, text } (text: a function wh
 local notes = {} -- gray lines: { fs, text function }
 local skillRows = {}
 local stanceBoxes = {} -- the behavior card's boxes: { cb, fs, token, label, tip }
-local BEHAVIOR_H = 2 * ROW + 12
+local BEHAVIOR_H = 3 * ROW + 4 -- the state, the boxes, the note
 local PET_ICON = "Interface\\Icons\\Ability_Hunter_BeastTaming"
 
 -- The tabs. where: how the tooltips name the place.
@@ -222,17 +223,31 @@ local function StanceBox(i)
     return r
 end
 
--- The first line says what the pet does now; under it a box for Leave and for each behavior, side by side.
+-- The first line says what the pet does now; under it a box for Leave and for each behavior, side by side; under
+-- them a note: orange when a behavior isn't on the pet bar, where the addon can't see or set it.
 local function LayoutBehavior()
     local b = ns.StanceRows(profile)
     local now, icon
     for _, o in ipairs(b.options) do
         if o.token == b.now then now, icon = o.label, o.icon end
     end
-    local state = b.mounted and "on a mount: Passive for now" or now and ("now " .. now)
-        or (ns.PetName() and "now none" or "no pet out")
+    local state
+    if b.mounted then
+        state = "on a mount: Passive for now"
+    elseif now then
+        state = "now " .. now
+    elseif not b.pet then
+        state = "no pet out"
+    elseif not b.anyOnBar then
+        state = ORANGE .. "none on your pet bar"
+    else
+        state = "now one that isn't on your pet bar"
+    end
     behaviorName:SetText(("|T%s:18:18:0:0:64:64:5:59:5:59|t  |cffffffffBehavior|r   %s%s|r"):format(
         tostring(icon or PET_ICON), GRAY, state))
+    local problem = ns.BarProblem(b)
+    behaviorNote:SetText(problem and (ORANGE .. problem .. "|r")
+        or "Only behaviors on your pet bar can be seen and set.")
     local opts = { { label = "Leave", tip = "The addon doesn't change how your pet acts." } }
     for _, o in ipairs(b.options) do
         opts[#opts + 1] = { token = o.token, label = o.label,
@@ -250,7 +265,7 @@ local function LayoutBehavior()
         local w = math.ceil(r.fs:GetStringWidth() or 0)
         r.cb:SetHitRectInsets(0, -(w + 4), 0, 0) -- the label is part of the box
         r.cb:Show()
-        x = x + 26 + w + 22
+        x = x + 26 + w + 16 -- room for five: Leave and four behaviors
     end
     for i = #opts + 1, #stanceBoxes do stanceBoxes[i].cb:Hide() end
 end
@@ -394,7 +409,11 @@ local function Create()
     local sub = f:CreateFontString(nil, "OVERLAY")
     sub:SetFontObject(FONT.Small())
     sub:SetPoint("BOTTOMLEFT", title, "BOTTOMRIGHT", 10, 2)
-    sub:SetText("your pet in dungeons, raids, scenarios and battlegrounds")
+    sub:SetText("your pet in instances and PvP")
+    -- one line that ends before the close button (cut with "..." if a big font makes it longer)
+    sub:SetJustifyH("LEFT")
+    sub:SetWordWrap(false)
+    sub:SetWidth(math.max(40, W - 16 - title:GetStringWidth() - 10 - 36))
     local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
     close:SetPoint("TOPRIGHT", -2, -2)
 
@@ -439,6 +458,12 @@ local function Create()
     behaviorName:SetWidth(W - 56)
     behaviorName:SetJustifyH("LEFT")
     behaviorName:SetWordWrap(false)
+    behaviorNote = behavior:CreateFontString(nil, "OVERLAY")
+    behaviorNote:SetFontObject(FONT.Small())
+    behaviorNote:SetPoint("TOPLEFT", behavior, "TOPLEFT", 28, -(2 * ROW + 6))
+    behaviorNote:SetWidth(W - 56)
+    behaviorNote:SetJustifyH("LEFT")
+    behaviorNote:SetWordWrap(false)
     y = y + BEHAVIOR_H + 10
     skillsTop = y
     skillsBg, skillsStripe = Card(f, y, 40)

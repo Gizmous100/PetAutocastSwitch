@@ -38,6 +38,7 @@ Options, Key Bindings, AddOns, *Pet Autocast Switch*: **Switch the pet's skills 
 
 - **Four tabs:** Dungeons, Raids, Scenarios, and Battlegrounds & arenas. Each has its own behavior and skills. In a raid, a scenario or a battleground the settings open on its tab.
 - **Behavior:** Leave, or the behavior the pet should have there. The choices are the ones on your pet's bar (Assist, Defensive and Passive with no pet out).
+- **The behaviors must be on the pet bar.** The game tells addons which behavior is on only for the ones on the pet bar, and the addon sets one by clicking it there. If you took them off the bar, drag the ones you use back from the pet's spellbook. The settings say when none is there, or when the one you chose isn't.
 - **Skills:** Leave, On or Off for each skill of the pet that is out. A skill you chose for another pet stays on the list (*not on this pet*). Choices are kept per character.
 - **Addon on:** off means no window, and the key does nothing.
 - **Back as before when you leave:** before it switches the behavior or a skill, the addon notes how it was. When you leave a dungeon, a raid, a scenario, a battleground or an arena, the window offers to put it back.
@@ -63,7 +64,8 @@ Options, Key Bindings, AddOns, *Pet Autocast Switch*: **Switch the pet's skills 
 - `/petauto on` | `off`: the addon on or off.
 - `/petauto back`: put the pet back as it was when you leave, or not.
 - `/petauto sound`: the sound on or off.
-- `/petauto status`: what the addon knows now.
+- `/petauto status`: what the addon knows now, with the pet's behavior.
+- `/petauto bar`: the pet bar as the addon reads it, slot by slot. Useful in a report when the behavior isn't read right.
 - `/petauto minimap`: hide or show the minimap button.
 - `/petauto reset`: the window back in the middle of the screen.
 

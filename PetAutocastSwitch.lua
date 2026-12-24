@@ -31,6 +31,9 @@ local STANCES = {
     PET_MODE_DEFENSIVEASSIST = { label = "Defensive Assist", icon = "Interface\\Icons\\Ability_Defend" },
 }
 local DEFAULT_STANCES = { "PET_MODE_ASSIST", "PET_MODE_DEFENSIVE", "PET_MODE_PASSIVE" } -- in the settings with no pet
+-- The pictures' names the pet bar gives for them.
+local STANCE_BY_TEXTURE = { PET_ASSIST_TEXTURE = "PET_MODE_ASSIST", PET_DEFENSIVE_TEXTURE = "PET_MODE_DEFENSIVE",
+    PET_PASSIVE_TEXTURE = "PET_MODE_PASSIVE", PET_AGGRESSIVE_TEXTURE = "PET_MODE_AGGRESSIVE" }
 
 -- restore: back as before after you leave. (raids, from before raids had their own choices: dungeons' choices in raids
 -- too. Read once per character, to start the raids' choices; not changed any more.)
@@ -158,6 +161,19 @@ local function stanceIcon(token, texture)
     return STANCES[token] and STANCES[token].icon or QUESTION
 end
 
+-- The behavior a slot of the pet bar is, or nil: by its name (PET_MODE_PASSIVE), by its picture's name
+-- (PET_PASSIVE_TEXTURE), or by the game's name for it ("Passive"), whichever this game gives.
+local function stanceOf(name, texture)
+    if isStance(name) then return name end
+    if type(texture) == "string" and STANCE_BY_TEXTURE[texture] then return STANCE_BY_TEXTURE[texture] end
+    if type(name) == "string" and name ~= "" then
+        for token in pairs(STANCES) do
+            if rawget(_G, token) == name then return token end
+        end
+    end
+    return nil
+end
+
 -- The behavior on the pet's bar now, as last read: { token, label, icon, slot }, or nil.
 local function stanceOnBar(token)
     for _, st in ipairs(lastStances) do
@@ -180,13 +196,14 @@ local function petSkills()
         if ok then
             if not (plain(name) and plain(isToken) and plain(allowed) and plain(enabled)) then return nil end
             -- Attack, Follow, Stay and the behaviors are tokens. A skill that can't cast by itself has no switch.
+            local stance = not allowed and stanceOf(name, plain(texture) and texture or nil) or nil
             if type(name) == "string" and name ~= "" and not seen[name] then
-                if isToken and isStance(name) then
+                if stance then
                     if not plain(active) then return nil end
                     seen[name] = true
-                    stances[#stances + 1] = { token = name, label = stanceLabel(name), slot = slot,
-                        icon = stanceIcon(name, plain(texture) and texture or nil) }
-                    if active then now = name end
+                    stances[#stances + 1] = { token = stance, label = stanceLabel(stance), slot = slot,
+                        icon = stanceIcon(stance, plain(texture) and texture or nil) }
+                    if active then now = stance end
                 elseif not isToken and allowed then
                     seen[name] = true
                     local icon = (plain(texture) and (type(texture) == "number" or type(texture) == "string"))
@@ -639,8 +656,25 @@ function ns.SetStance(token, profile)
     refresh()
 end
 
+-- The game says which behavior is on only for the ones on the pet bar, and the addon sets one by clicking it there.
+local SPELLBOOK = " Drag %s there from the pet's spellbook."
+
+-- What to tell when a behavior can't be seen or set: none is on the pet bar, or the chosen one isn't. nil when all
+-- is well or no pet is out. b: as ns.StanceRows gives it.
+local function barProblem(b)
+    if not b.pet then return nil end
+    if not b.anyOnBar then return "None is on your pet bar." .. SPELLBOOK:format("them") end
+    if b.choice and not b.onBar[b.choice] then
+        return stanceLabel(b.choice) .. " isn't on your pet bar." .. SPELLBOOK:format("it")
+    end
+    return nil
+end
+ns.BarProblem = barProblem
+
 -- For the settings: the behaviors to choose from (the pet's own; the usual three with no pet out; and a chosen one
--- this pet doesn't have), the one it has now, and the choice. { options = { { token, label, icon } }, now, choice }
+-- this pet doesn't have), the one it has now, and the choice. pet: one is out. onBar: [token] = true for the ones on
+-- its bar; anyOnBar: some are.
+-- { options = { { token, label, icon } }, now, mounted, choice, pet, onBar, anyOnBar }
 function ns.StanceRows(profile)
     local _, chosen = choices(profile)
     petSkills()
@@ -656,7 +690,10 @@ function ns.StanceRows(profile)
         for _, token in ipairs(DEFAULT_STANCES) do add(token) end
     end
     if chosen then add(chosen) end
-    return { options = options, now = (not mounted()) and stanceNow or nil, mounted = mounted(), choice = chosen }
+    local onBar = {}
+    for _, st in ipairs(lastStances) do onBar[st.token] = true end
+    return { options = options, now = (not mounted()) and stanceNow or nil, mounted = mounted(), choice = chosen,
+        pet = hasPet(), onBar = onBar, anyOnBar = #lastStances > 0 }
 end
 
 -- A list as the window's (for ListText): the skills by name, then the behavior.
@@ -844,6 +881,27 @@ local function status()
     end
     if not any then say("nothing chosen yet: |cffffffff/petauto|r.") end
     local l = plan()
+    if hasPet() and petSkills() then
+        if mounted() then
+            say("behavior now: Passive (on a mount).")
+        elseif stanceNow then
+            say("behavior now: " .. stanceLabel(stanceNow) .. ".")
+        elseif #lastStances == 0 then
+            say("behavior now: not known. None is on your pet bar, so the addon can't see or set it."
+                .. SPELLBOOK:format("the ones you use"))
+        else
+            say("behavior now: one that isn't on your pet bar.")
+        end
+        if #lastStances > 0 then
+            for _, p in ipairs(PLACES) do
+                local token = cdb[p.stance]
+                if token and not stanceOnBar(token) then
+                    say(("%s (%s) isn't on your pet bar, so it can't be set."):format(stanceLabel(token),
+                        p.all or p.where) .. SPELLBOOK:format("it"))
+                end
+            end
+        end
+    end
     if not l then
         say("the game hides the pet bar now (a fight).")
     elseif #l > 0 then
@@ -855,6 +913,38 @@ local function status()
     say(key and ("key: " .. key .. ".") or "no key bound (Key Bindings, AddOns, " .. NAME .. ").")
 end
 
+-- The pet's bar as the addon reads it, slot by slot: for a report when something isn't read right.
+local function showBar()
+    if type(GetPetActionInfo) ~= "function" or not hasPet() then
+        say("no pet out.")
+        return
+    end
+    local function show(v)
+        if not plain(v) then return "hidden" end
+        return tostring(v)
+    end
+    say("the pet bar (name, picture, command, on, can cast by itself, casts by itself):")
+    for slot = 1, tonumber(NUM_PET_ACTION_SLOTS) or 10 do
+        local ok, name, texture, isToken, active, allowed, enabled = pcall(GetPetActionInfo, slot)
+        if not ok then
+            print(("  %d: error: %s"):format(slot, tostring(name)))
+        elseif name ~= nil then
+            print(("  %d: %s, %s, %s, %s, %s, %s"):format(slot, show(name), show(texture), show(isToken), show(active),
+                show(allowed), show(enabled)))
+        end
+    end
+    local skills = petSkills()
+    if not skills then
+        say("the game hides some of it now: nothing is read.")
+    else
+        local names = {}
+        for _, st in ipairs(lastStances) do names[#names + 1] = st.label .. " (slot " .. st.slot .. ")" end
+        say("behaviors read: " .. (#names > 0 and table.concat(names, ", ") or "none") .. ". On now: "
+            .. (stanceNow and stanceLabel(stanceNow) or "none") .. "."
+            .. (#names == 0 and " None is on your pet bar." .. SPELLBOOK:format("them") or ""))
+    end
+end
+
 local HELP = {
     "/petauto - the settings",
     "/petauto preview - the window as in a dungeon now (again to hide it)",
@@ -863,6 +953,7 @@ local HELP = {
     "/petauto back - put the pet back as it was after a dungeon, or not",
     "/petauto sound - sound on or off",
     "/petauto status - what the addon knows now",
+    "/petauto bar - the pet bar as the addon reads it (for a report)",
     "/petauto minimap - hide or show the minimap button",
     "/petauto reset - window back in the middle of the screen",
 }
@@ -895,6 +986,8 @@ SlashCmdList.PETAUTOCASTSWITCH = function(msg)
         ns.ResetPosition()
     elseif msg == "status" then
         status()
+    elseif msg == "bar" then
+        showBar()
     else
         say("commands:")
         for _, line in ipairs(HELP) do print("  " .. line) end
