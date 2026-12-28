@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Growl switches in dungeons again.** In a dungeon on WoW Forever the game ignored `/petautocastoff Growl` from the icon, while in a battleground the same command worked. Now, when the command does nothing somewhere, the addon says so once. From the next click on, the icon right-clicks the skill on the pet bar there, as you would by hand. It remembers this for all your characters, and `/petauto status` lists those places.
+- That right-click switches a skill each time it runs. So after one click the icon doesn't right-click again until the addon has looked at the pet bar, and a quick second click can't switch the skill back. In a fight the icon uses only the command (the game lets no addon change its macro then). With Shift held the right-click is skipped, because Shift-clicking the pet bar would take the skill off it.
+
 ## 1.3.3
 
 - After a click the addon looks twice (after 1 and 3 seconds) before it says the game didn't switch something, since the game can be slow in a dungeon. The line now says which way, for example "did not switch Growl off".

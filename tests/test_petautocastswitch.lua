@@ -58,6 +58,8 @@ local function resetState()
     S.sounds = 0
     S.key = nil              -- the key bound to the icon
     S.macroBlocked = false   -- the game ignores the macro's commands
+    S.commandIgnored = false -- the game ignores /petautocaston and /petautocastoff only (in a dungeon on WoW Forever)
+    S.shift = false          -- Shift held: the game's "pick up" key
     S.macrosRun = 0
     S.mounted = false        -- on a mount the game sets the pet to Passive for a while
     S.activeSecret = false   -- the game hides which behavior is on (a fight can)
@@ -104,9 +106,11 @@ GetBindingKey = function(action)
     if action == "CLICK PetAutocastSwitchButton:LeftButton" then return S.key end
 end
 GetBindingText = function(key) return key end
+GetModifiedClick = function(action) if action == "PICKUPACTION" then return "SHIFT" end end
 
 -- The game's secure commands, as the icon's macro runs them: /petautocaston and /petautocastoff; the behaviors'
--- commands, where /petdefensive does nothing (as on WoW Forever); /click on the pet bar's own buttons.
+-- commands, where /petdefensive does nothing (as on WoW Forever); /click on the pet bar's own buttons (a right-click
+-- on a skill switches it each time, a click with Shift held would take it off the bar).
 local STANCE_COMMANDS = { petassist = "PET_MODE_ASSIST", petdefensive = false, petpassive = "PET_MODE_PASSIVE" }
 local function runMacro(text)
     S.macrosRun = S.macrosRun + 1
@@ -116,14 +120,24 @@ local function runMacro(text)
         local cmd, rest = line:match("^/(%S+)%s*(.*)$")
         if cmd == "petautocaston" or cmd == "petautocastoff" then
             local e = skill(rest)
-            if e and e.allowed then e.on = (cmd == "petautocaston") end
+            if e and e.allowed and not S.commandIgnored then e.on = (cmd == "petautocaston") end
         elseif STANCE_COMMANDS[cmd] then
             setStance(STANCE_COMMANDS[cmd])
         elseif cmd == "click" then
-            S.clicks[#S.clicks + 1] = rest
-            local slot = tonumber(rest:match("^PetActionButton(%d+)"))
-            local e = slot and S.bar[slot]
-            if e and stanceOfEntry(e) then setStance(stanceOfEntry(e)) end
+            local cond, target = rest:match("^%[([^%]]*)%]%s*(.*)$")
+            if cond then rest = not (cond == "nomod:shift" and S.shift) and target or nil end
+            if rest then
+                S.clicks[#S.clicks + 1] = rest
+                local slot = tonumber(rest:match("^PetActionButton(%d+)"))
+                local e = slot and S.bar[slot]
+                if e and S.shift then
+                    S.pickedUp = e.name
+                elseif e and stanceOfEntry(e) then
+                    setStance(stanceOfEntry(e))
+                elseif e and e.allowed and rest:find(" RightButton", 1, true) then
+                    e.on = not e.on
+                end
+            end
         end
     end
 end
@@ -468,9 +482,21 @@ printed = {}
 clickIcon()
 check(not logHas("did not switch"), "not at the first look: the game may be slow")
 advance(2)
-check(logHas("did not switch Growl off, Dash on. Right-click them on the pet bar."),
-    "a line names what wasn't switched")
+check(logHas("did not switch Growl off, Dash on by its command in dungeons. Click the icon again: from now on it "
+    .. "right-clicks the skills on the pet bar there."), "a line names what wasn't switched, and what comes next")
+check(PetAutocastSwitchDB.barClick.party == true, "in dungeons: right-clicks on the pet bar from now on")
 check(shown(), "the window stays")
+check(macro() == "/click [nomod:shift] PetActionButton4 RightButton\n/click [nomod:shift] PetActionButton6 RightButton",
+    "the macro right-clicks Growl and Dash on the pet bar")
+printed = {}
+clickIcon()
+advance(2)
+check(logHas("did not switch Growl off, Dash on. Right-click them on the pet bar."),
+    "the right-clicks did nothing either: a line says to right-click them")
+check(PetAutocastSwitchDB.barClick.party == true, "still right-clicks in dungeons")
+wipe(PetAutocastSwitchDB.barClick) -- (by command again, for what comes next)
+fire("PET_BAR_UPDATE")
+advance(1)
 -- 11b. The game is slow (a lag in a dungeon): it switches them only after the first look. No wrong line then.
 printed = {}
 clickIcon()
@@ -498,7 +524,84 @@ S.macroBlocked = true -- (nothing switched: the window stays as it is for what c
 for _ = 1, 30 do clickIcon() end
 advance(3)
 S.macroBlocked = false
+wipe(PetAutocastSwitchDB.barClick) -- (by command again, for what comes next)
+fire("PET_BAR_UPDATE")
+advance(1)
 check(#PetAutocastSwitchCharDB.log == 40, "the log keeps the last 40 lines")
+
+-- 11d. In a dungeon the game ignores its commands for the skills (as on WoW Forever), while a right-click on the pet
+-- bar works. After the looks a line says so; the next click right-clicks them there. A second click right after
+-- doesn't switch them back. In a fight the command only; with Shift held no click (it would take the skill off the
+-- bar). Outside and in battlegrounds still by command.
+S.commandIgnored = true
+check(shown() and macro() == "/petautocastoff Growl\n/petautocaston Dash", "by command at first")
+printed = {}
+clickIcon()
+advance(2)
+check(skill("Growl").on == true and logHas("did not switch Growl off, Dash on by its command in dungeons. Click the "
+    .. "icon again"), "the command did nothing: a line says so")
+check(macro() == "/click [nomod:shift] PetActionButton4 RightButton\n/click [nomod:shift] PetActionButton6 RightButton",
+    "now the macro right-clicks them on the pet bar")
+printed = {}
+icon():Click("LeftButton", true)
+icon():Click("LeftButton", false)
+check(skill("Growl").on == false and skill("Dash").on == true, "the right-clicks switched them")
+check(macro() == "/petautocastoff Growl\n/petautocaston Dash", "right after: no right-clicks in the macro")
+icon():Click("LeftButton", true)
+icon():Click("LeftButton", false)
+check(skill("Growl").on == false and skill("Dash").on == true, "a second click right after doesn't switch them back")
+fire("PET_BAR_UPDATE")
+advance(4)
+check(not shown() and logHas("Growl off, Dash on.") and not logHas("did not switch"), "done: the window gone")
+local log2 = table.concat(PetAutocastSwitchCharDB.log, "\n")
+check(log2:find("the game's command did nothing in dungeons", 1, true)
+    and log2:find("macro: /click [nomod:shift] PetActionButton4 RightButton | ", 1, true), "the log says so")
+printed = {}
+SlashCmdList.PETAUTOCASTSWITCH("status")
+check(logHas("the icon right-clicks the skills on the pet bar in dungeons"), "status says so")
+S.commandIgnored = false -- outside the commands work
+leave()
+check(shown() and macro() == "/petautocaston Growl\n/petautocastoff Dash", "outside: back as before by command")
+clickIcon()
+check(skill("Growl").on == true and skill("Dash").on == false and not shown(), "back as before")
+-- a fight: the command only (a second click couldn't be held back there); the right-clicks again after it
+S.commandIgnored = true
+enter()
+check(macro() == "/click [nomod:shift] PetActionButton4 RightButton\n/click [nomod:shift] PetActionButton6 RightButton",
+    "in again: right-clicks")
+blocked = {}
+fire("PLAYER_REGEN_DISABLED") -- (the game still lets addons change it then)
+S.combat = true
+check(macro() == "/petautocastoff Growl\n/petautocaston Dash", "in a fight: the command only")
+fire("PET_BAR_UPDATE")
+advance(1)
+check(#blocked == 0, "nothing protected touched in the fight")
+S.combat = false
+fire("PLAYER_REGEN_ENABLED")
+check(macro() == "/click [nomod:shift] PetActionButton4 RightButton\n/click [nomod:shift] PetActionButton6 RightButton",
+    "after the fight: right-clicks again")
+-- Shift held: the click is skipped, nothing is taken off the bar
+S.shift = true
+printed = {}
+clickIcon()
+advance(2)
+check(S.pickedUp == nil and skill("Growl").on == true, "Shift held: nothing clicked")
+check(logHas("did not switch Growl off, Dash on. Right-click them on the pet bar."), "a line says to right-click them")
+S.shift = false
+clickIcon()
+check(skill("Growl").on == false and skill("Dash").on == true and not shown(), "without Shift: done")
+-- battlegrounds: still by command
+S.commandIgnored = false
+ns.SetChoice("Bite", false, "pvp")
+enter("pvp", "Warsong Gulch")
+check(macro() == "/petautocastoff Bite", "a battleground: by command")
+ns.SetChoice("Bite", nil, "pvp")
+enter()
+leave()
+clickIcon()
+check(skill("Growl").on == true and skill("Dash").on == false, "back as before again")
+wipe(PetAutocastSwitchDB.barClick) -- (by command again, for what comes next)
+enter()
 
 -- 12. Off: no window and the key does nothing; on again: back.
 printed = {}
@@ -668,9 +771,12 @@ S.macroBlocked = true
 printed = {}
 clickIcon()
 advance(2)
-check(logHas("did not switch Growl off. Right-click it on the pet bar."), "a line names the skill")
+check(logHas("did not switch Growl off by its command in dungeons. Click the icon again"), "a line names the skill")
 check(logHas("did not set your pet to Passive. Click Passive on the pet bar."), "a line says to click Passive")
 check(shown(), "the window stays")
+wipe(PetAutocastSwitchDB.barClick) -- (by command again, for what comes next)
+fire("PET_BAR_UPDATE")
+advance(1)
 S.macroBlocked = false
 printed = {}
 clickIcon()
@@ -1099,6 +1205,10 @@ do
     check(c.scenarioSkills.Bite == nil and c.scenarioSkills.Dash == true and c.scenarioStance == "PET_MODE_ASSIST",
         "the scenarios' too")
     check(PetAutocastSwitchDB.enabled == true, "defaults added")
+    check(type(PetAutocastSwitchDB.barClick) == "table", "the right-click places' table made")
+    reload({}, { barClick = { party = true, raid = "x", moon = true, [3] = true } })
+    check(PetAutocastSwitchDB.barClick.party == true and next(PetAutocastSwitchDB.barClick, "party") == nil
+        and next(PetAutocastSwitchDB.barClick) == "party", "the right-click places kept, junk dropped")
     check(type(c.raidSkills) == "table" and next(c.raidSkills) == nil and c.raidStance == nil,
         "raids were off before: the raid's choices start empty")
 end

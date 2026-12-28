@@ -58,7 +58,9 @@ local closedKey          -- the list closed with the X in a dungeon: not shown a
 local shownKey           -- the list the window showed last (a new one comes with the sound)
 local hinted = false     -- the "choose the skills" chat line: once a session
 local settleUntil = 0    -- GetTime until which the pet bar may still be wrong after a loading screen
-local refresh, queueRefresh
+local holding = false    -- just after a click that right-clicked skills on the pet bar: not again until a look
+local fighting = false   -- in a fight: no right-clicks on the pet bar (a second click couldn't be held back)
+local refresh, queueRefresh, setMacro
 
 ------------------------------------------------------------------------------------------------ helpers
 
@@ -118,6 +120,14 @@ local function placeHere()
     return kind, (plain(name) and type(name) == "string") and name or nil
 end
 ns.PlaceHere = placeHere
+
+-- Where the game's own commands may do nothing (in a dungeon on WoW Forever they did): "party", "raid", "scenario",
+-- "pvp", "arena", or "outside". The addon then right-clicks the skills on the pet bar there (db.barClick).
+local function wayHere()
+    return placeHere() or "outside"
+end
+local WHERE = { party = "in dungeons", raid = "in raids", scenario = "in scenarios", pvp = "in battlegrounds",
+    arena = "in arenas", outside = "outside" }
 
 -- "dungeon", "raid", "scenario" or "pvp": whose choices count here. nil outside.
 local function profileHere()
@@ -192,8 +202,9 @@ local function stanceOnBar(token)
     return nil
 end
 
--- The skills on the pet's bar that can cast by themselves, in the bar's order: { name, icon, on }. Empty with no pet
--- out; nil while the game hides the bar's state (it can in a fight). Reads the behaviors too (lastStances, stanceNow).
+-- The skills on the pet's bar that can cast by themselves, in the bar's order: { name, icon, on, slot }. Empty with
+-- no pet out; nil while the game hides the bar's state (it can in a fight). Reads the behaviors too (lastStances,
+-- stanceNow).
 local function petSkills()
     if type(GetPetActionInfo) ~= "function" or not hasPet() then
         lastSkills, lastStances, stanceNow = {}, {}, nil
@@ -219,7 +230,7 @@ local function petSkills()
                     local icon = (plain(texture) and (type(texture) == "number" or type(texture) == "string"))
                         and texture or nil
                     if icon then cdb.icons[name] = icon end
-                    out[#out + 1] = { name = name, icon = icon, on = enabled and true or false }
+                    out[#out + 1] = { name = name, icon = icon, on = enabled and true or false, slot = slot }
                 end
             end
         end
@@ -244,7 +255,7 @@ local function settled()
     return (call(GetTime) or 0) >= settleUntil
 end
 
--- What to switch now: the skills in the bar's order, { name, icon, to (true: on) }, then the behavior, { stance =
+-- What to switch now: the skills in the bar's order, { name, icon, to (true: on), slot }, then the behavior, { stance =
 -- true, name (its label), icon, to (its token), slot (on the bar), from (the one now) }. back: to how it was before
 -- the dungeon. nil while the game hides the pet bar's state.
 local function plan()
@@ -259,14 +270,14 @@ local function plan()
         if inside then
             local want = wantSkills[s.name]
             if want ~= nil and want ~= s.on then
-                out[#out + 1] = { name = s.name, icon = s.icon, to = want }
+                out[#out + 1] = { name = s.name, icon = s.icon, to = want, slot = s.slot }
             end
         elseif db.restore and cdb.saved[s.name] ~= nil then
             if cdb.saved[s.name] == s.on then
                 -- as it was before: nothing more to do
                 if settled() then cdb.saved[s.name] = nil end
             else
-                out[#out + 1] = { name = s.name, icon = s.icon, to = cdb.saved[s.name], back = true }
+                out[#out + 1] = { name = s.name, icon = s.icon, to = cdb.saved[s.name], back = true, slot = s.slot }
             end
         end
     end
@@ -303,8 +314,22 @@ local function listText(l)
 end
 ns.ListText = listText
 
+-- With the game's "pick up" key held (Shift), a click on the pet bar's button takes the skill off the bar: a
+-- condition that skips the click then ("[nomod:shift] ").
+local function noPickup()
+    local key = call(GetModifiedClick, "PICKUPACTION")
+    if not plain(key) or type(key) ~= "string" then return "" end
+    key = key:upper()
+    if key == "" or key == "NONE" then return "" end
+    if key == "SHIFT" or key == "ALT" or key == "CTRL" then return "[nomod:" .. key:lower() .. "] " end
+    return "[nomod] "
+end
+
 -- The game's own secure commands: run from the icon's click (or its key), they work even in a fight. Each line sets
 -- one state, not a toggle, so running them twice does no harm.
+-- A skill with it.bar (its slot) is right-clicked on the pet bar instead, as you would: where the command did nothing
+-- (in a dungeon on WoW Forever). That right-click switches it each time: one click, once (the bar's button acts on
+-- each click, down or up).
 -- The behavior: its command, and a click on the pet bar's own button for it. On WoW Forever /petdefensive does
 -- nothing (Controller Forever found it) while the click works. The click comes twice, down and up: the bar's button
 -- acts on one of them, as the game's "act on key down" setting says.
@@ -318,6 +343,8 @@ local function macroOf(l)
                 out[#out + 1] = "/click PetActionButton" .. it.slot .. " LeftButton 1"
                 out[#out + 1] = "/click PetActionButton" .. it.slot
             end
+        elseif it.bar then
+            out[#out + 1] = "/click " .. noPickup() .. "PetActionButton" .. it.bar .. " RightButton"
         else
             out[#out + 1] = (it.to and "/petautocaston " or "/petautocastoff ") .. it.name
         end
@@ -325,6 +352,14 @@ local function macroOf(l)
     return #out > 0 and table.concat(out, "\n") or nil
 end
 ns.MacroOf = macroOf
+
+-- The list has a skill right-clicked on the pet bar.
+local function barUsed(l)
+    for _, it in ipairs(l or {}) do
+        if it.bar then return true end
+    end
+    return false
+end
 
 -- The key bound to the icon, as the game shows it ("F8"), or nil.
 local function keyText()
@@ -369,9 +404,24 @@ local function confirm(asked, last)
         #left > 0 and listText(left) or "-"))
     if #left == 0 then return nil end
     if not last then return left end
-    local failed, failedStance = {}, nil
+    -- A skill the game's command didn't switch: from now on, here, the icon right-clicks it on the pet bar (as you
+    -- would; the next click). One the right-click didn't switch either: you have to.
+    local kind = wayHere()
+    local byBar, failed, failedStance = {}, {}, nil
     for _, it in ipairs(left) do
-        if it.stance then failedStance = it.name else failed[#failed + 1] = it end
+        if it.stance then
+            failedStance = it.name
+        elseif not it.bar and it.slot and type(db.barClick) == "table" and not db.barClick[kind] then
+            byBar[#byBar + 1] = it
+        else
+            failed[#failed + 1] = it
+        end
+    end
+    if #byBar > 0 then
+        db.barClick[kind] = true
+        note("the game's command did nothing " .. WHERE[kind] .. ": right-clicks on the pet bar there from now on")
+        say(("the game did not switch %s by its command %s. Click the icon again: from now on it right-clicks the "
+            .. "skills on the pet bar there."):format(listText(byBar), WHERE[kind]))
     end
     if #failed > 0 then
         say(("the game did not switch %s. Right-click %s on the pet bar."):format(listText(failed),
@@ -402,20 +452,34 @@ local function preClick(self, mouse, down)
     end
 end
 
-local function postClick(self)
-    local asked = self.list
-    if not asked or #asked == 0 then return end
+local function postClick(self, _, down)
+    if not self.list or #self.list == 0 then return end
+    -- what was asked, and how (it.bar: right-clicked on the pet bar), as the macro had it when it ran
+    local asked = {}
+    for i, it in ipairs(self.list) do
+        local copy = {}
+        for k, v in pairs(it) do copy[k] = v end
+        asked[i] = copy
+    end
     -- the mouse button (or key) going down and coming up both get here: one check for both
     clickToken = clickToken + 1
     local token = clickToken
+    -- A right-click on the bar switches the skill each time. After the up edge (the last one: the macro has run by
+    -- then, on whichever edge) the macro leaves it out until the looks below, so a second click can't switch it back.
+    if not down and barUsed(asked) and not holding then
+        holding = true
+        if not InCombatLockdown() then setMacro(list) end
+    end
     C_Timer.After(0.3, queueRefresh)
     C_Timer.After(1, function()
         if token ~= clickToken then return end
         local left = confirm(asked, false)
+        if not left then holding = false end
         refresh()
         if not left then return end
         C_Timer.After(2, function()
             if token ~= clickToken then return end
+            holding = false
             confirm(left, true)
             refresh()
         end)
@@ -584,8 +648,13 @@ local function layout(l)
     frame:SetHeight(TOP + math.max(ICON, 18 + #l * LINE) + BOTTOM)
 end
 
--- Out of combat only: the icon's macro does what the list says (or nothing).
-local function setMacro(l)
+-- Out of combat only: the icon's macro does what the list says (or nothing). Where the game's command did nothing,
+-- the skills are right-clicked on the pet bar (it.bar), but not just after such a click, nor in a fight.
+function setMacro(l)
+    local bar = not holding and not fighting and type(db.barClick) == "table" and db.barClick[wayHere()]
+    for _, it in ipairs(l) do
+        if not it.stance then it.bar = (bar and it.slot) or nil end
+    end
     local macro = macroOf(l)
     button.list = l
     if button.macro == macro then return end
@@ -865,6 +934,11 @@ local function loadSettings()
         if not isStance(cdb[k]) then cdb[k] = nil end
     end
     if type(cdb.log) ~= "table" then cdb.log = nil end
+    -- barClick: [where] = true where the game's command did nothing (wayHere: "party"...), for all characters
+    if type(db.barClick) ~= "table" then db.barClick = {} end
+    for k, v in pairs(db.barClick) do
+        if not WHERE[k] or v ~= true then db.barClick[k] = nil end
+    end
     ns.db, ns.cdb = db, cdb
 end
 
@@ -897,7 +971,15 @@ events:SetScript("OnEvent", function(_, event, arg1)
         end)
     elseif event == "PLAYER_REGEN_DISABLED" then
         if frame and frame:IsShown() then frame:SetAlpha(0.5) end -- out of the way in a fight, still clickable
+        -- No right-clicks on the pet bar in a fight: the macro can't be changed there, so a second click would
+        -- switch the skill back. The game still lets addons change it now, as the fight begins.
+        fighting = true
+        if button and barUsed(list) and not InCombatLockdown() then
+            setMacro(list)
+            pending = true
+        end
     elseif event == "PLAYER_REGEN_ENABLED" then
+        fighting = false
         if frame and frame:IsShown() then frame:SetAlpha(1) end
         if pending then refresh() end
     elseif event == "UPDATE_BINDINGS" then
@@ -954,6 +1036,14 @@ local function status()
     end
     local back = ns.SavedList()
     if #back > 0 then say("back after the dungeon: " .. listText(back) .. ".") end
+    local barWhere = {}
+    for _, k in ipairs({ "party", "raid", "scenario", "pvp", "arena", "outside" }) do
+        if db.barClick[k] then barWhere[#barWhere + 1] = WHERE[k] end
+    end
+    if #barWhere > 0 then
+        say(("the icon right-clicks the skills on the pet bar %s: the game's command did nothing there. Not in a "
+            .. "fight."):format(table.concat(barWhere, ", ")))
+    end
     local key = keyText()
     say(key and ("key: " .. key .. ".") or "no key bound (Key Bindings, AddOns, " .. NAME .. ").")
 end
