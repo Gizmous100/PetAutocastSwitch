@@ -66,6 +66,7 @@ Options, Key Bindings, AddOns, *Pet Autocast Switch*: **Switch the pet's skills 
 - `/petauto sound`: the sound on or off.
 - `/petauto status`: what the addon knows now, with the pet's behavior.
 - `/petauto bar`: the pet bar as the addon reads it, slot by slot. Useful in a report when the behavior isn't read right.
+- `/petauto log`: the last 40 lines of a log: each click on the window's icon (where, what it asked, the macro), what the addon saw after it, and what the game changed on the pet bar. It is kept with the character's settings, so after a `/reload` it is also in the saved file. Useful in a report when something wasn't switched.
 - `/petauto minimap`: hide or show the minimap button.
 - `/petauto reset`: the window back in the middle of the screen.
 

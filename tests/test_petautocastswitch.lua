@@ -462,13 +462,43 @@ fire("UNIT_PET", "player")
 advance(1)
 check(shown(), "back once it lives")
 
--- 11. The game ignores the click: a line says so, the window stays.
+-- 11. The game ignores the click: after a second look a line says so (with which way), the window stays.
 S.macroBlocked = true
 printed = {}
 clickIcon()
-check(logHas("did not switch Growl, Dash"), "a line names what wasn't switched")
+check(not logHas("did not switch"), "not at the first look: the game may be slow")
+advance(2)
+check(logHas("did not switch Growl off, Dash on. Right-click them on the pet bar."),
+    "a line names what wasn't switched")
 check(shown(), "the window stays")
+-- 11b. The game is slow (a lag in a dungeon): it switches them only after the first look. No wrong line then.
+printed = {}
+clickIcon()
+skill("Growl").on, skill("Dash").on = false, true
+fire("PET_BAR_UPDATE")
+advance(2)
+check(logHas("Growl off, Dash on.") and not logHas("did not switch"), "a slow game: no wrong line")
+skill("Growl").on, skill("Dash").on = true, false -- as before, for what comes next
+fire("PET_BAR_UPDATE")
+advance(1)
 S.macroBlocked = false
+-- 11c. The log: each click (its edge, where, what it asked, the macro), each look after it, and what the game changed
+-- on the pet bar. /petauto log shows it; it stays short.
+local log = table.concat(PetAutocastSwitchCharDB.log, "\n")
+check(log:find("click (LeftButton down) party: asked Growl off, Dash on; macro: /petautocastoff Growl | "
+    .. "/petautocaston Dash", 1, true) and log:find("click (LeftButton up) party", 1, true), "the log: the click")
+check(log:find("first look: done -; not done Growl off, Dash on", 1, true)
+    and log:find("pet bar now: Growl off, Dash on", 1, true)
+    and log:find("second look: done Growl off, Dash on; not done -", 1, true),
+    "the log: the looks and the game's change")
+printed = {}
+SlashCmdList.PETAUTOCASTSWITCH("log")
+check(logHas("the last clicks") and logHas("pet bar now: Growl on, Dash off"), "/petauto log")
+S.macroBlocked = true -- (nothing switched: the window stays as it is for what comes next)
+for _ = 1, 30 do clickIcon() end
+advance(3)
+S.macroBlocked = false
+check(#PetAutocastSwitchCharDB.log == 40, "the log keeps the last 40 lines")
 
 -- 12. Off: no window and the key does nothing; on again: back.
 printed = {}
@@ -637,7 +667,8 @@ check(macro() == "/petautocastoff Growl\n/petpassive\n/click PetActionButton10 L
 S.macroBlocked = true
 printed = {}
 clickIcon()
-check(logHas("did not switch Growl."), "a line names the skill")
+advance(2)
+check(logHas("did not switch Growl off. Right-click it on the pet bar."), "a line names the skill")
 check(logHas("did not set your pet to Passive. Click Passive on the pet bar."), "a line says to click Passive")
 check(shown(), "the window stays")
 S.macroBlocked = false

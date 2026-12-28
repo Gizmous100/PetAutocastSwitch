@@ -83,6 +83,16 @@ local function call(fn, ...)
     return passed(pcall(fn, ...))
 end
 
+-- A short log of the icon's clicks and of what the game changed on the pet bar, kept with the character's settings
+-- (the last LOG_MAX lines): /petauto log shows it, and it is in the saved file after a /reload, for a report.
+local LOG_MAX = 40
+local function note(text)
+    if type(cdb.log) ~= "table" then cdb.log = {} end
+    local clock = call(date, "%H:%M:%S") or ""
+    cdb.log[#cdb.log + 1] = ("%s (%.1f) %s"):format(clock, call(GetTime) or 0, text)
+    while #cdb.log > LOG_MAX do table.remove(cdb.log, 1) end
+end
+
 -- The places with their own choices, in the settings' order. skills, stance: their keys in the saved table. where:
 -- for the chat. kinds: what the game calls the places (IsInInstance) that count as this one.
 local PLACES = {
@@ -214,6 +224,16 @@ local function petSkills()
             end
         end
     end
+    -- what changed since the last read, for the log (not a new pet: then nothing was read before)
+    local before, changes = {}, {}
+    for _, sk in ipairs(lastSkills) do before[sk.name] = sk.on end
+    for _, sk in ipairs(out) do
+        if before[sk.name] ~= nil and before[sk.name] ~= sk.on then
+            changes[#changes + 1] = sk.name .. (sk.on and " on" or " off")
+        end
+    end
+    if now and stanceNow and now ~= stanceNow then changes[#changes + 1] = "behavior " .. stanceLabel(now) end
+    if #changes > 0 then note("pet bar now: " .. table.concat(changes, ", ")) end
     lastSkills, lastStances, stanceNow = out, stances, now
     return out
 end
@@ -319,39 +339,57 @@ ns.KeyText = keyText
 
 local clickToken = 0
 
--- A moment after a click: what the game switched, and what it didn't.
-local function confirm(asked)
+-- A moment after a click: what the game switched, and what it didn't. The game can take longer (a lag, in a dungeon
+-- too): the first look says only what is done and gives back the rest; the last look says what still isn't.
+local function confirm(asked, last)
     local skills = petSkills()
     -- hidden in a fight, or the pet is gone: nothing to tell
-    if not skills or (#skills == 0 and #lastStances == 0) then return end
+    if not skills or (#skills == 0 and #lastStances == 0) then
+        note((last and "second" or "first") .. " look: " .. (skills and "no pet" or "the bar is hidden"))
+        return nil
+    end
     local now = {}
     for _, s in ipairs(skills) do now[s.name] = s.on end
-    local done, failed, failedStance = {}, {}, nil
+    local done, left = {}, {}
     for _, it in ipairs(asked) do
         if it.stance then
             if stanceNow == it.to then
                 done[#done + 1] = it
             elseif stanceOnBar(it.to) and not mounted() then
-                failedStance = it.name
+                left[#left + 1] = it
             end
         elseif now[it.name] == it.to then
             done[#done + 1] = it
         elseif now[it.name] ~= nil then
-            failed[#failed + 1] = it.name
+            left[#left + 1] = it
         end
     end
     if #done > 0 then say(listText(done) .. ".") end
+    note(("%s look: done %s; not done %s"):format(last and "second" or "first", #done > 0 and listText(done) or "-",
+        #left > 0 and listText(left) or "-"))
+    if #left == 0 then return nil end
+    if not last then return left end
+    local failed, failedStance = {}, nil
+    for _, it in ipairs(left) do
+        if it.stance then failedStance = it.name else failed[#failed + 1] = it end
+    end
     if #failed > 0 then
-        say(("the game did not switch %s. Right-click it on the pet bar."):format(table.concat(failed, ", ")))
+        say(("the game did not switch %s. Right-click %s on the pet bar."):format(listText(failed),
+            #failed > 1 and "them" or "it"))
     end
     if failedStance then
         say(("the game did not set your pet to %s. Click %s on the pet bar."):format(failedStance, failedStance))
     end
+    return nil
 end
 
 -- Before the icon's macro runs: how each skill is now, so it can be put back after the dungeon. Kept only once: a
 -- second click, or a second dungeon before you put them back, doesn't overwrite how they were outside.
-local function preClick(self)
+local function preClick(self, mouse, down)
+    note(("click (%s %s%s) %s: asked %s; macro: %s"):format(tostring(mouse), down and "down" or "up",
+        InCombatLockdown() and ", in a fight" or "", placeHere() or "outside",
+        (self.list and #self.list > 0) and listText(self.list) or "-",
+        (type(self.macro) == "string" and self.macro or "none"):gsub("\n", " | ")))
     if not db.restore then return end
     for _, it in ipairs(self.list or {}) do
         if it.back then
@@ -373,8 +411,14 @@ local function postClick(self)
     C_Timer.After(0.3, queueRefresh)
     C_Timer.After(1, function()
         if token ~= clickToken then return end
-        confirm(asked)
+        local left = confirm(asked, false)
         refresh()
+        if not left then return end
+        C_Timer.After(2, function()
+            if token ~= clickToken then return end
+            confirm(left, true)
+            refresh()
+        end)
     end)
 end
 
@@ -820,6 +864,7 @@ local function loadSettings()
     for _, k in ipairs(stances) do
         if not isStance(cdb[k]) then cdb[k] = nil end
     end
+    if type(cdb.log) ~= "table" then cdb.log = nil end
     ns.db, ns.cdb = db, cdb
 end
 
@@ -945,6 +990,17 @@ local function showBar()
     end
 end
 
+-- The log: the last clicks and what the game changed.
+local function showLog()
+    local log = type(cdb.log) == "table" and cdb.log or {}
+    if #log == 0 then
+        say("the log is empty. It fills as you click the window's icon.")
+        return
+    end
+    say("the last clicks and what the game changed on the pet bar:")
+    for _, line in ipairs(log) do print("  " .. line) end
+end
+
 local HELP = {
     "/petauto - the settings",
     "/petauto preview - the window as in a dungeon now (again to hide it)",
@@ -954,6 +1010,7 @@ local HELP = {
     "/petauto sound - sound on or off",
     "/petauto status - what the addon knows now",
     "/petauto bar - the pet bar as the addon reads it (for a report)",
+    "/petauto log - the last clicks and what the game changed (for a report)",
     "/petauto minimap - hide or show the minimap button",
     "/petauto reset - window back in the middle of the screen",
 }
@@ -988,6 +1045,8 @@ SlashCmdList.PETAUTOCASTSWITCH = function(msg)
         status()
     elseif msg == "bar" then
         showBar()
+    elseif msg == "log" then
+        showLog()
     else
         say("commands:")
         for _, line in ipairs(HELP) do print("  " .. line) end

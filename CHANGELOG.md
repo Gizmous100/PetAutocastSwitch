@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.3
+
+- After a click the addon looks twice (after 1 and 3 seconds) before it says the game didn't switch something, since the game can be slow in a dungeon. The line now says which way, for example "did not switch Growl off".
+- `/petauto log` shows the last clicks on the window's icon (where, what was asked, the macro), what the addon saw after each, and what the game changed on the pet bar. It is kept with the character's settings, for a report.
+
 ## 1.3.2
 
 - The addon can see and set only the behaviors on your pet bar. When none is there, the settings now say so and tell you to drag them there from the pet's spellbook. Before, they said "now none" and nothing was switched in a dungeon. A behavior you chose that isn't on the bar is named too, and `/petauto status` says the same.
